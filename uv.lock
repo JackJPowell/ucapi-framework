@@ -1299,7 +1299,7 @@ wheels = [
 
 [[package]]
 name = "ucapi"
-version = "0.7.0"
+version = "0.8.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "protobuf" },
@@ -1307,14 +1307,14 @@ dependencies = [
     { name = "websockets" },
     { name = "zeroconf" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/08/ef/121c1fc9df3383a40362df17a29e36fa7dc5d7916a7b93fb5e6bbc8ce323/ucapi-0.7.0.tar.gz", hash = "sha256:4c182dd12c4e5245d43ceb5547c52cdca9ce41b91effca41c67d20eb864b1f69", size = 68893, upload-time = "2026-05-09T22:32:41.837Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/ef/73/83b3291eeff89ccec68e36a44d704c651570956f0e10e7444fe2c7a0725b/ucapi-0.8.0.tar.gz", hash = "sha256:d74c35ce278762aaae9029603e2cce854c0d21eea4afa99c56dd2357d7f1d409", size = 84674, upload-time = "2026-12-01T14:13:51.988Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/b5/c8/6a0e799cc17948f50861ce59909823a9c243cb9389acf575cb992488217a/ucapi-0.7.0-py3-none-any.whl", hash = "sha256:e85707a91f73d9709ddb6ac8d1fcbc356686fd0fd09a4396e8206c4b4c13d281", size = 60121, upload-time = "2026-05-09T22:32:40.445Z" },
+    { url = "https://files.pythonhosted.org/packages/39/c9/7b4478bea8a454f18bd05e1d61ed4a27feaa4502caab525c2a15d25f5e8d/ucapi-0.8.0-py3-none-any.whl", hash = "sha256:203da18f89e58e366659f3dc988ee020e74d66af2083e93507cb0dbba4933f02", size = 68740, upload-time = "2026-12-01T14:13:51.074Z" },
 ]
 
 [[package]]
 name = "ucapi-framework"
-version = "1.9.11"
+version = "1.10.0"
 source = { virtual = "." }
 dependencies = [
     { name = "aiohttp" },
@@ -1340,7 +1340,7 @@ docs = [
 requires-dist = [
     { name = "aiohttp", specifier = ">=3.9.0" },
     { name = "pyee", specifier = ">=9.0.0" },
-    { name = "ucapi", specifier = ">=0.7.0" },
+    { name = "ucapi", specifier = ">=0.8.0" },
 ]
 
 [package.metadata.requires-dev]

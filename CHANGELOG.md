@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.10.0
 
 ### Added
 
@@ -18,7 +18,7 @@
 
 ### Changed
 
-- Require ucapi 0.7.1 or newer. Release is pending the upstream package.
+- Require ucapi 0.8.0 or newer. Release is pending the upstream package.
 - Web view support requires the upcoming ucapi release containing `ucapi.webview`.
 
 ### Fixed
