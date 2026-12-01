@@ -4,6 +4,13 @@
 
 ### Added
 
+- Explicit `update_entity()` for replacing existing definitions, including web
+  view authentication and option changes, without adding missing entities.
+- Runtime entity lifecycle notifications for additions, definition updates and
+  removals, with `notify` controls and a `remove_entity()` driver helper.
+- Web view support with `WebViewEntity`, `WebViewAttributes`, optional state
+  routing and constructor options passed through to ucapi. Web view availability
+  remains independent of the driver connection; commands run on the Remote UI.
 - Native ucapi number support with `NumberEntity`, `NumberAttributes`, driver
   state routing, and explicit null value updates.
 - Support and examples for sensor date, timestamp and duration device classes
@@ -12,9 +19,15 @@
 ### Changed
 
 - Require ucapi 0.7.1 or newer. Release is pending the upstream package.
+- Web view support requires the upcoming ucapi release containing `ucapi.webview`.
 
 ### Fixed
 
+- Preserve configured runtime attributes during definition replacement, including
+  silent registration, and refresh pending subscriptions with the latest entity.
+- Align web view inheritance and attribute mapping with upstream's `Webview`
+  class, and update capability tests for per-client contexts and the intentional
+  return-all fallback when supported entity types are unknown.
 - Continue to the default state refresh when a device returns an empty attribute
   dictionary.
 
