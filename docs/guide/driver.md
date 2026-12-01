@@ -32,6 +32,18 @@ The driver wires the device and entities together at subscription time. You don'
 
 ## Runtime Entity Definitions
 
+Remote standby and disconnect commands pause subscription processing and cancel
+driver-owned connection and initial state refresh tasks before disconnecting
+devices. Subscription requests and registered definitions are retained. Wake or
+connect resumes pending subscriptions without requiring another subscription
+message. Requests received while paused wait for resume; unsubscribe and client
+disconnection still withdraw them. These controls follow the default driver's
+integration-wide connection lifecycle.
+
+Custom Remote event handlers should call their `super()` implementation to retain
+this behavior. Device implementations must allow cancellation of `connect()` and
+stop any device-owned background connection/recovery tasks in `disconnect()`.
+
 `add_entity()` and `add_entities()` notify capable Remotes when entities are
 discovered at runtime. Replacing an existing entity updates its complete
 definition, including options, while preserving its configured runtime attributes:

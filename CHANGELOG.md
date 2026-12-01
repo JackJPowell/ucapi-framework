@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.10.1
 
 ### Added
 
@@ -18,11 +18,14 @@
 
 ### Changed
 
-- Require ucapi 0.7.1 or newer. Release is pending the upstream package.
+- Require ucapi 0.8.0 or newer. Release is pending the upstream package.
 - Web view support requires the upcoming ucapi release containing `ucapi.webview`.
 
 ### Fixed
 
+- Cancel in-flight subscription connections and state refreshes on Remote standby
+  or disconnect commands, retaining requests for wake/reconnect. Serialize Remote
+  lifecycle transitions so wake waits for disconnect cleanup.
 - Preserve configured runtime attributes during definition replacement, including
   silent registration, and refresh pending subscriptions with the latest entity.
 - Align web view inheritance and attribute mapping with upstream's `Webview`

@@ -2448,7 +2448,8 @@ async def test_standby_cancels_pending_recovery(mock_device_config, monkeypatch,
         def attempts():
             return device.establish_connection.call_count
 
-    driver = Mock(_device_instances={device.identifier: device})
+    driver = BaseIntegrationDriver(type(device), [], loop=asyncio.get_running_loop())
+    driver._device_instances[device.identifier] = device
     try:
         await device.connect()
         assert await clock.next_delay() == 0.5
