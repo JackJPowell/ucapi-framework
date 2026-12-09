@@ -180,6 +180,9 @@ class BaseIntegrationDriver(Generic[DeviceT, ConfigT]):
         self._entity_subscriptions: dict[str, set[Any]] = {}
         self._subscription_refresh_tasks: dict[str, asyncio.Task[None]] = {}
         self._subscription_work_tasks: set[asyncio.Task[Any]] = set()
+        self._device_connection_tasks: dict[
+            str, tuple[DeviceT, asyncio.Task[bool]]
+        ] = {}
         self._subscriptions_suspended = False
         self._remote_lifecycle_lock = asyncio.Lock()
         self._config_manager = None  # Set via config_manager property
@@ -404,9 +407,28 @@ class BaseIntegrationDriver(Generic[DeviceT, ConfigT]):
         task.add_done_callback(self._subscription_work_tasks.discard)
         return task
 
-    async def _connect_device(self, device: DeviceT) -> None:
-        if not self._subscriptions_suspended:
-            await device.connect()
+    async def _connect_device(self, device: DeviceT) -> bool:
+        """Share the complete connect override across wake and subscription paths."""
+        if self._subscriptions_suspended:
+            return False
+        device_id = device.identifier
+        pending = self._device_connection_tasks.get(device_id)
+        if pending is not None and pending[0] is device:
+            return await pending[1]
+
+        async def connect() -> bool:
+            if self._subscriptions_suspended:
+                return False
+            return await device.connect()
+
+        task = self._start_subscription_work(connect())
+        entry = (device, task)
+        self._device_connection_tasks[device_id] = entry
+        try:
+            return await task
+        finally:
+            if self._device_connection_tasks.get(device_id) is entry:
+                self._device_connection_tasks.pop(device_id)
 
     async def _suspend_subscriptions(self) -> None:
         """Stop active work while retaining intent for wake/reconnect."""
@@ -744,9 +766,10 @@ class BaseIntegrationDriver(Generic[DeviceT, ConfigT]):
             _LOG.error("Device %s not found in configured devices", device_id)
             return False
 
-        # Check if already connected
-        if device.is_connected:
-            _LOG.debug("Device %s already connected", device_id)
+        # An override can mark the transport connected before finishing its own
+        # initialization. Join that complete attempt before trusting readiness.
+        pending = self._device_connection_tasks.get(device.identifier)
+        if (pending is None or pending[0] is not device) and device.is_connected:
             return True
 
         # Attempt connection with retries
@@ -756,7 +779,7 @@ class BaseIntegrationDriver(Generic[DeviceT, ConfigT]):
                 device_id,
                 attempt,
             )
-            if await device.connect():
+            if await self._connect_device(device):
                 _LOG.info("Device %s connected successfully", device_id)
                 return True
 
@@ -1064,7 +1087,7 @@ class BaseIntegrationDriver(Generic[DeviceT, ConfigT]):
 
         # Always connect and wait for completion
         _LOG.debug("Connecting to device %s", device_id)
-        if not await device.connect():
+        if not await self._connect_device(device):
             _LOG.error("Failed to connect to device %s", device_id)
             return False
 

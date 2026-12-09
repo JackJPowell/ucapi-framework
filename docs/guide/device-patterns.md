@@ -2,6 +2,40 @@
 
 The framework provides six base device classes for different connection patterns. Choose the one that matches your device's communication method.
 
+## Connection Lifecycle
+
+All six device classes coordinate their base `connect()` and `disconnect()`
+implementations:
+
+- Concurrent `connect()` calls share an in-flight startup attempt and its result.
+- `disconnect()` cancels and waits for startup before stopping workers and closing
+  resources. A subsequent `connect()` waits for disconnect cleanup to finish.
+- Cancelling a caller awaiting `connect()` cancels the shared startup attempt.
+  Cancelling a caller awaiting `disconnect()` does not interrupt cleanup; the
+  next connection still waits for it.
+- WebSocket and persistent devices retain their existing background connection
+  semantics: a successful `connect()` return means the worker started, not that
+  the network connection is ready. Wait for `DeviceEvents.CONNECTED` for readiness.
+- Stateless HTTP devices still verify reachability on a later explicit
+  `connect()` call. Only overlapping calls share the same verification.
+
+The driver also shares the **complete** device `connect()` call across wake,
+subscription and setup paths. This includes initialization in a subclass after
+`await super().connect()`; direct calls to that subclass's override remain the
+subclass's responsibility.
+
+Resource creation hooks (`create_client()`, `create_websocket()` and
+`establish_connection()`) must propagate cancellation and release any partially
+created resources they have not yet returned to the framework. Lifecycle methods
+should be called from outside these hooks, rather than recursively during startup.
+Custom `disconnect()` overrides must stop their own background workers and call
+the base implementation to retain its lifecycle guarantees.
+
+`WebSocketPollingDevice` retains its `keep_polling_on_disconnect` behavior.
+`connect()` can restore its WebSocket while reusing the existing poller, and a
+normal WebSocket closure releases the socket and ping task. Use `disconnect_all()`
+to stop both transports.
+
 ## Separation of Concerns
 
 The device layer has one job: **manage the connection and store raw hardware state**. It does not know about ucapi entities, attribute keys, or the Remote. When state changes, it calls `push_update()` to signal subscribers.

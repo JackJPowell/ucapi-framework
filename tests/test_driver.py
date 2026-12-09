@@ -459,14 +459,14 @@ class TestBaseIntegrationDriver:
 
     @pytest.mark.asyncio
     async def test_register_all_device_instances_with_connection_requirement(
-        self, mock_loop
+        self,
     ):
         """Test registration with require_connection_before_registry=True uses async_add_configured_device."""
         driver = ConcreteDriver(
             DeviceForTests,
             [media_player.MediaPlayer],
             require_connection_before_registry=True,
-            loop=mock_loop,
+            loop=asyncio.get_running_loop(),
         )
         driver.api = MagicMock()
         driver.api.configured_entities = MagicMock()
@@ -2612,43 +2612,43 @@ class TestDriverCoverageGaps:
 
         assert "Entity not found" in caplog.text
 
-    def test_entity_type_from_entity_id_no_period(self):
+    async def test_entity_type_from_entity_id_no_period(self):
         """Test entity_type_from_entity_id with entity_id that has no period raises ValueError."""
         driver = self._create_driver()
         with pytest.raises(ValueError, match="does not contain the expected separator"):
             driver.entity_type_from_entity_id("no_period")
 
-    def test_entity_type_from_entity_id_empty(self):
+    async def test_entity_type_from_entity_id_empty(self):
         """Test entity_type_from_entity_id with empty entity_id."""
         driver = self._create_driver()
         result = driver.entity_type_from_entity_id("")
         assert result is None
 
-    def test_device_from_entity_id_no_period(self):
+    async def test_device_from_entity_id_no_period(self):
         """Test device_from_entity_id with entity_id that has no period raises ValueError."""
         driver = self._create_driver()
         with pytest.raises(ValueError, match="does not contain the expected separator"):
             driver.device_from_entity_id("no_period")
 
-    def test_device_from_entity_id_empty(self):
+    async def test_device_from_entity_id_empty(self):
         """Test device_from_entity_id with empty entity_id."""
         driver = self._create_driver()
         result = driver.device_from_entity_id("")
         assert result is None
 
-    def test_sub_device_from_entity_id_no_sub_device(self):
+    async def test_sub_device_from_entity_id_no_sub_device(self):
         """Test sub_device_from_entity_id when no sub-device present."""
         driver = self._create_driver()
         result = driver.sub_device_from_entity_id("media_player.dev1")
         assert result is None
 
-    def test_sub_device_from_entity_id_with_sub_device(self):
+    async def test_sub_device_from_entity_id_with_sub_device(self):
         """Test sub_device_from_entity_id with sub-device."""
         driver = self._create_driver()
         result = driver.sub_device_from_entity_id("media_player.dev1.zone2")
         assert result == "zone2"
 
-    def test_remove_device_not_found(self, caplog):
+    async def test_remove_device_not_found(self, caplog):
         """Test remove_device when device is not found."""
         import logging
 
@@ -4214,11 +4214,7 @@ class TestSubscriptionLifecycle:
     ):
         driver = subscription_driver
         device = driver._add_device_instance(driver.config_manager.get.return_value)
-        started, both_started, release = (
-            asyncio.Event(),
-            asyncio.Event(),
-            asyncio.Event(),
-        )
+        started, release = asyncio.Event(), asyncio.Event()
         connect = device.connect
         calls = 0
 
@@ -4226,8 +4222,6 @@ class TestSubscriptionLifecycle:
             nonlocal calls
             calls += 1
             started.set()
-            if calls == 2:
-                both_started.set()
             await release.wait()
             return await connect()
 
@@ -4237,10 +4231,13 @@ class TestSubscriptionLifecycle:
         )
         await asyncio.wait_for(started.wait(), timeout=1)
         await driver.api._handle_ws_event_msg(None, uc.WsMsgEvents.CONNECT, None)
-        await asyncio.wait_for(both_started.wait(), timeout=1)
+        for _ in range(10):
+            await asyncio.sleep(0)
+        assert calls == 1
         release.set()
         await self.drain(driver)
 
+        assert calls == 1
         assert len(driver.api.configured_entities.get_all()) == 1
         assert driver.api.configured_entities.contains("media_player.dev1")
 

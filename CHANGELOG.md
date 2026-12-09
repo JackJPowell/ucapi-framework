@@ -23,6 +23,14 @@
 
 ### Fixed
 
+- Share complete device connection attempts across wake, subscription and setup
+  paths, including subclass initialization, to prevent duplicate polling and
+  initialization requests.
+- Coordinate startup and disconnect cleanup across all six device patterns.
+  Cancel in-flight startup on disconnect, wait for cleanup before reconnecting,
+  and release external clients after failed or cancelled initialization.
+- Restore hybrid WebSockets without replacing an active poller, and clean up
+  sockets and ping workers after normal hybrid connection closure.
 - Cancel in-flight subscription connections and state refreshes on Remote standby
   or disconnect commands, retaining requests for wake/reconnect. Serialize Remote
   lifecycle transitions so wake waits for disconnect cleanup.
