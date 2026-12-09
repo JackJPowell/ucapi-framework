@@ -19,6 +19,12 @@ jobs:
               with:
                   python-version: "3.13"
 
+            - name: Validate release changelog
+              uses: mindsers/changelog-reader-action@v2
+              with:
+                  version: ${{ github.ref_name }}
+                  version_scheme: pep440
+
             - name: Install uv
               uses: astral-sh/setup-uv@v7
 
@@ -89,6 +95,13 @@ jobs:
             - name: Checkout code
               uses: actions/checkout@v7
 
+            - name: Extract release notes from changelog
+              id: changelog
+              uses: mindsers/changelog-reader-action@v2
+              with:
+                  version: ${{ github.ref_name }}
+                  version_scheme: pep440
+
             - name: Download all the dists
               uses: actions/download-artifact@v8
               with:
@@ -98,10 +111,11 @@ jobs:
             - name: Create GitHub Release
               env:
                   GITHUB_TOKEN: ${{ github.token }}
+                  RELEASE_NOTES_FILE: ${{ steps.changelog.outputs.changes_file }}
               run: |
                   gh release create '${{ github.ref_name }}' \
                     --repo '${{ github.repository }}' \
-                    --notes "Release ${{ github.ref_name }}" \
+                    --notes-file "$RELEASE_NOTES_FILE" \
                     --verify-tag
 
             - name: Upload artifacts to GitHub Release
