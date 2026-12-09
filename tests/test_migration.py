@@ -1430,3 +1430,160 @@ class TestVerifyMigration:
             )
 
             assert result is False
+
+
+@pytest.fixture
+def migration_http():
+    """Mock only the HTTP boundary, preserving real aiohttp exception types."""
+    session = MagicMock()
+    response = AsyncMock()
+    response.status = 200
+    response.json.return_value = []
+    response.__aenter__.return_value = response
+    session.get.return_value = response
+    with patch("ucapi_framework.migration.aiohttp.ClientSession") as client:
+        client.return_value.__aenter__.return_value = session
+        yield session, response
+
+
+class TestMigrationPreflight:
+    @pytest.mark.parametrize("driver_id", ["newdriver", "newdriver.main"])
+    @pytest.mark.parametrize("pin,api_key", [("1234", None), ("1234", "secret")])
+    async def test_reports_missing_targets_and_uses_correct_auth(
+        self, sample_migration_data, migration_http, driver_id, pin, api_key
+    ):
+        from ucapi_framework.migration import validate_entities_configured
+
+        session, response = migration_http
+        sample_migration_data["new_driver_id"] = driver_id
+        # Unrelated entities and malformed entries must not satisfy a mapping.
+        response.json.return_value = [
+            {"entity_id": "newdriver.main.player.tv"},
+            {"entity_id": "other.main.light.bed"},
+            "invalid entry",
+            {},
+        ]
+        missing = await validate_entities_configured(
+            "http://remote", sample_migration_data, pin=pin, api_key=api_key
+        )
+        assert missing == ["light.bed"]
+        session.get.assert_called_once()
+        args, kwargs = session.get.call_args
+        assert args == (
+            "http://remote/api/entities?intg_ids=newdriver.main&page=1&limit=100",
+        )
+        if api_key:
+            assert kwargs["headers"]["Authorization"] == "Bearer secret"
+            assert kwargs["auth"] is None
+        else:
+            assert "Authorization" not in kwargs["headers"]
+            assert kwargs["auth"].login == "web-configurator"
+            assert kwargs["auth"].password == pin
+
+    async def test_all_targets_configured(self, sample_migration_data, migration_http):
+        from ucapi_framework.migration import validate_entities_configured
+
+        _, response = migration_http
+        response.json.return_value = [
+            {"entity_id": "newdriver.main.player.tv"},
+            {"entity_id": "newdriver.main.light.bed"},
+        ]
+        assert (
+            await validate_entities_configured(
+                "http://remote", sample_migration_data, api_key="secret"
+            )
+            == []
+        )
+
+    @pytest.mark.parametrize("status", [401, 500])
+    async def test_unavailable_validation_does_not_block_migration(
+        self, sample_migration_data, migration_http, status
+    ):
+        from ucapi_framework.migration import validate_entities_configured
+
+        _, response = migration_http
+        response.status = status
+        assert (
+            await validate_entities_configured(
+                "http://remote", sample_migration_data, api_key="secret"
+            )
+            == []
+        )
+        response.json.assert_not_awaited()
+
+    @pytest.mark.parametrize("failure", ["network", "invalid_json"])
+    async def test_validation_errors_do_not_escape(
+        self, sample_migration_data, migration_http, failure
+    ):
+        import aiohttp
+        from ucapi_framework.migration import validate_entities_configured
+
+        session, response = migration_http
+        if failure == "network":
+            session.get.side_effect = aiohttp.ClientConnectionError("Offline")
+        else:
+            response.json.side_effect = ValueError("Invalid JSON")
+        assert (
+            await validate_entities_configured(
+                "http://remote", sample_migration_data, api_key="secret"
+            )
+            == []
+        )
+
+    async def test_validation_requires_credentials(
+        self, sample_migration_data, migration_http
+    ):
+        from ucapi_framework.migration import validate_entities_configured
+
+        session, _ = migration_http
+        with pytest.raises(ValueError, match="authentication"):
+            await validate_entities_configured("http://remote", sample_migration_data)
+        session.get.assert_not_called()
+
+
+class TestGetDriverVersion:
+    @pytest.mark.parametrize(
+        "payload,expected",
+        [({"version": "2.0.0"}, "2.0.0"), ({}, None), ({"version": ""}, None)],
+    )
+    async def test_version_response(self, migration_http, payload, expected):
+        from ucapi_framework.migration import get_driver_version
+
+        session, response = migration_http
+        response.json.return_value = payload
+        assert (
+            await get_driver_version("http://remote", "driver", api_key="secret")
+            == expected
+        )
+        args, kwargs = session.get.call_args
+        assert args == ("http://remote/api/intg/drivers/driver",)
+        assert kwargs["headers"]["Authorization"] == "Bearer secret"
+        assert kwargs["auth"] is None
+        assert kwargs["timeout"].total == 10
+
+    @pytest.mark.parametrize("failure", ["http", "network", "invalid_json"])
+    async def test_failed_lookup_returns_none(self, migration_http, failure):
+        import aiohttp
+        from ucapi_framework.migration import get_driver_version
+
+        session, response = migration_http
+        if failure == "http":
+            response.status = 404
+        elif failure == "network":
+            session.get.side_effect = aiohttp.ClientConnectionError("Offline")
+        else:
+            response.json.side_effect = ValueError("Invalid JSON")
+        assert (
+            await get_driver_version("http://remote", "driver", api_key="secret")
+            is None
+        )
+        if failure == "http":
+            response.json.assert_not_awaited()
+
+    async def test_lookup_requires_credentials(self, migration_http):
+        from ucapi_framework.migration import get_driver_version
+
+        session, _ = migration_http
+        with pytest.raises(ValueError, match="authentication"):
+            await get_driver_version("http://remote", "driver")
+        session.get.assert_not_called()

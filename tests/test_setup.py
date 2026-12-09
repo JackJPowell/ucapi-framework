@@ -2351,3 +2351,200 @@ class TestAutoPopulateConfig:
         # Only address should change
         assert setup_flow._pending_device_config.address == "192.168.1.100"
         assert setup_flow._pending_device_config.port == 8080
+
+
+class TestSetupFailureRecovery:
+    @pytest.mark.parametrize(
+        "failure", ["reported_error", "exception", "missing_config", "class_returned"]
+    )
+    async def test_additional_configuration_failure_does_not_save(
+        self, config_manager, failure
+    ):
+        from unittest.mock import AsyncMock
+
+        flow = ConcreteSetupFlow(config_manager)
+        original = DeviceConfigForTests("old", "Original", "192.168.1.1")
+        config_manager.add_or_update(original)
+        flow._selected_config_id = "old"
+        if failure != "missing_config":
+            flow._pending_device_config = DeviceConfigForTests(
+                "new", "New", "192.168.1.2"
+            )
+        error = SetupError(error_type=IntegrationSetupError.NOT_FOUND)
+        handler = AsyncMock(return_value=error if failure == "reported_error" else None)
+        if failure == "exception":
+            handler.side_effect = RuntimeError("Invalid settings")
+        elif failure == "class_returned":
+            handler.return_value = DeviceConfigForTests
+        flow.handle_additional_configuration_response = handler
+
+        result = await flow._handle_additional_configuration_response(
+            UserDataResponse(input_values={})
+        )
+
+        assert isinstance(result, SetupError)
+        assert result.error_type == (
+            IntegrationSetupError.NOT_FOUND
+            if failure == "reported_error"
+            else IntegrationSetupError.OTHER
+        )
+        assert flow._pending_device_config is None
+        assert list(config_manager.all()) == [original]
+        if failure in ("reported_error", "exception"):
+            assert flow._selected_config_id is None
+
+    async def test_additional_configuration_replaces_old_config_after_success(
+        self, config_manager
+    ):
+        from unittest.mock import AsyncMock
+
+        flow = ConcreteSetupFlow(config_manager)
+        config_manager.add_or_update(
+            DeviceConfigForTests("old", "Original", "192.168.1.1")
+        )
+        flow._selected_config_id = "old"
+        flow._pending_device_config = DeviceConfigForTests(
+            "new", "Replacement", "192.168.1.2"
+        )
+        flow.handle_additional_configuration_response = AsyncMock(return_value=None)
+
+        result = await flow._handle_additional_configuration_response(
+            UserDataResponse(input_values={"name": "Updated"})
+        )
+
+        assert isinstance(result, SetupComplete)
+        assert not config_manager.contains("old")
+        saved = config_manager.get("new")
+        assert saved is not None
+        assert saved.name == "Updated"
+        assert flow._pending_device_config is None
+        assert flow._selected_config_id is None
+
+
+class TestMigrationSetupPreflight:
+    @pytest.mark.parametrize("driver_id", [None, "driver"])
+    async def test_required_migration_prompts_for_needed_fields(
+        self, config_manager, mock_driver, driver_id
+    ):
+        from unittest.mock import AsyncMock
+
+        mock_driver.driver_id = driver_id
+        flow = ConcreteSetupFlow(
+            config_manager, driver=mock_driver, show_migration_in_ui=True
+        )
+        required = AsyncMock(return_value=True)
+        flow.is_migration_required = required
+        result = await flow._handle_migration_check_response(
+            UserDataResponse(input_values={"previous_version": " 1.0.0 "})
+        )
+
+        assert isinstance(result, RequestUserInput)
+        assert flow._setup_step == SetupSteps.MIGRATION
+        fields = {field["id"]: field for field in result.settings}
+        assert fields["previous_version"]["field"]["text"]["value"] == "1.0.0"
+        assert {"pin", "remote_url"} <= fields.keys()
+        assert ("current_version" in fields) is (driver_id is None)
+        required.assert_awaited_once_with("1.0.0")
+
+    async def test_missing_targets_block_migration(self, config_manager):
+        from unittest.mock import AsyncMock, patch
+
+        flow = ConcreteSetupFlow(config_manager)
+        with (
+            patch(
+                "ucapi_framework.setup.validate_entities_configured",
+                new_callable=AsyncMock,
+                return_value=["light.missing"],
+            ) as validate,
+            patch(
+                "ucapi_framework.setup.migrate_entities_on_remote",
+                new_callable=AsyncMock,
+            ) as migrate,
+        ):
+            result = await flow._handle_migration_response(
+                UserDataResponse(
+                    input_values={
+                        "previous_version": "1.0.0",
+                        "current_version": "2.0.0",
+                        "remote_url": "remote",
+                        "api_key": "secret",
+                    }
+                )
+            )
+        assert isinstance(result, RequestUserInput)
+        assert flow._setup_step == SetupSteps.ERROR
+        assert "light.missing" in json.dumps(result.settings)
+        assert validate.await_args is not None
+        assert validate.await_args.args[0] == "http://remote"
+        migrate.assert_not_awaited()
+
+    async def test_failed_version_lookup_reprompts_without_migrating(
+        self, config_manager, mock_driver
+    ):
+        from unittest.mock import AsyncMock, patch
+
+        mock_driver.driver_id = "driver"
+        flow = ConcreteSetupFlow(config_manager, driver=mock_driver)
+        with (
+            patch(
+                "ucapi_framework.setup.get_driver_version",
+                new_callable=AsyncMock,
+                return_value=None,
+            ) as version,
+            patch(
+                "ucapi_framework.setup.migrate_entities_on_remote",
+                new_callable=AsyncMock,
+            ) as migrate,
+        ):
+            result = await flow._handle_migration_response(
+                UserDataResponse(
+                    input_values={
+                        "previous_version": "1.0.0",
+                        "remote_url": "http://remote",
+                        "api_key": "secret",
+                    }
+                )
+            )
+        assert isinstance(result, RequestUserInput)
+        assert any(field["id"] == "error" for field in result.settings)
+        version.assert_awaited_once_with(
+            remote_url="http://remote", driver_id="driver", pin=None, api_key="secret"
+        )
+        migrate.assert_not_awaited()
+
+    @pytest.mark.parametrize("outcome", [True, False, RuntimeError("Migration failed")])
+    async def test_manual_migration_outcome(self, config_manager, outcome):
+        from unittest.mock import AsyncMock, patch
+
+        flow = ConcreteSetupFlow(config_manager)
+        with (
+            patch(
+                "ucapi_framework.setup.validate_entities_configured",
+                new_callable=AsyncMock,
+                return_value=[],
+            ),
+            patch(
+                "ucapi_framework.setup.migrate_entities_on_remote",
+                new_callable=AsyncMock,
+            ) as migrate,
+        ):
+            if isinstance(outcome, Exception):
+                migrate.side_effect = outcome
+            else:
+                migrate.return_value = outcome
+            result = await flow._handle_migration_response(
+                UserDataResponse(
+                    input_values={
+                        "previous_version": "1.0.0",
+                        "current_version": "2.0.0",
+                        "remote_url": "http://remote",
+                        "api_key": "secret",
+                    }
+                )
+            )
+        migrate.assert_awaited_once()
+        if outcome is True:
+            assert isinstance(result, SetupComplete)
+        else:
+            assert isinstance(result, SetupError)
+            assert result.error_type == IntegrationSetupError.OTHER
