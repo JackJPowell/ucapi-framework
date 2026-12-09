@@ -348,6 +348,7 @@ class TestBaseIntegrationDriver:
     @pytest.mark.asyncio
     async def test_on_subscribe_entities_existing_device(self, driver):
         """Test subscribing to entities with existing configured device."""
+        driver._loop = asyncio.get_running_loop()
         # Add device
         config = DeviceConfigForTests("dev1", "Device 1", "192.168.1.1")
         driver.add_configured_device(config, connect=False)
@@ -374,6 +375,7 @@ class TestBaseIntegrationDriver:
     @pytest.mark.asyncio
     async def test_on_subscribe_entities_new_device(self, driver):
         """Test subscribing to entities for a new device."""
+        driver._loop = asyncio.get_running_loop()
         # Mock config
         driver.config_manager = MagicMock()
         config = DeviceConfigForTests("dev1", "Device 1", "192.168.1.1")
@@ -457,14 +459,14 @@ class TestBaseIntegrationDriver:
 
     @pytest.mark.asyncio
     async def test_register_all_device_instances_with_connection_requirement(
-        self, mock_loop
+        self,
     ):
         """Test registration with require_connection_before_registry=True uses async_add_configured_device."""
         driver = ConcreteDriver(
             DeviceForTests,
             [media_player.MediaPlayer],
             require_connection_before_registry=True,
-            loop=mock_loop,
+            loop=asyncio.get_running_loop(),
         )
         driver.api = MagicMock()
         driver.api.configured_entities = MagicMock()
@@ -625,6 +627,7 @@ class TestBaseIntegrationDriver:
     @pytest.mark.asyncio
     async def test_on_device_connected(self, driver):
         """Test device connected event handler."""
+        driver._loop = asyncio.get_running_loop()
         config = DeviceConfigForTests("dev1", "Device 1", "192.168.1.1")
         driver.add_configured_device(config, connect=False)
 
@@ -2609,43 +2612,43 @@ class TestDriverCoverageGaps:
 
         assert "Entity not found" in caplog.text
 
-    def test_entity_type_from_entity_id_no_period(self):
+    async def test_entity_type_from_entity_id_no_period(self):
         """Test entity_type_from_entity_id with entity_id that has no period raises ValueError."""
         driver = self._create_driver()
         with pytest.raises(ValueError, match="does not contain the expected separator"):
             driver.entity_type_from_entity_id("no_period")
 
-    def test_entity_type_from_entity_id_empty(self):
+    async def test_entity_type_from_entity_id_empty(self):
         """Test entity_type_from_entity_id with empty entity_id."""
         driver = self._create_driver()
         result = driver.entity_type_from_entity_id("")
         assert result is None
 
-    def test_device_from_entity_id_no_period(self):
+    async def test_device_from_entity_id_no_period(self):
         """Test device_from_entity_id with entity_id that has no period raises ValueError."""
         driver = self._create_driver()
         with pytest.raises(ValueError, match="does not contain the expected separator"):
             driver.device_from_entity_id("no_period")
 
-    def test_device_from_entity_id_empty(self):
+    async def test_device_from_entity_id_empty(self):
         """Test device_from_entity_id with empty entity_id."""
         driver = self._create_driver()
         result = driver.device_from_entity_id("")
         assert result is None
 
-    def test_sub_device_from_entity_id_no_sub_device(self):
+    async def test_sub_device_from_entity_id_no_sub_device(self):
         """Test sub_device_from_entity_id when no sub-device present."""
         driver = self._create_driver()
         result = driver.sub_device_from_entity_id("media_player.dev1")
         assert result is None
 
-    def test_sub_device_from_entity_id_with_sub_device(self):
+    async def test_sub_device_from_entity_id_with_sub_device(self):
         """Test sub_device_from_entity_id with sub-device."""
         driver = self._create_driver()
         result = driver.sub_device_from_entity_id("media_player.dev1.zone2")
         assert result == "zone2"
 
-    def test_remove_device_not_found(self, caplog):
+    async def test_remove_device_not_found(self, caplog):
         """Test remove_device when device is not found."""
         import logging
 
@@ -3587,12 +3590,258 @@ class TestSubscriptionLifecycle:
 
     async def drain(self, driver):
         await driver.api._events.wait_for_complete()
+        while driver._subscription_work_tasks:
+            await asyncio.gather(*list(driver._subscription_work_tasks))
         for device in list(driver._device_instances.values()):
             await device.events.wait_for_complete()
         tasks = getattr(driver, "_subscription_refresh_tasks", {})
         if tasks:
             await asyncio.gather(*list(tasks.values()))
         await driver.api.configured_entities._events.wait_for_complete()
+
+    @pytest.mark.parametrize(
+        "suspend,resume",
+        [
+            (uc.WsMsgEvents.ENTER_STANDBY, uc.WsMsgEvents.EXIT_STANDBY),
+            (uc.WsMsgEvents.DISCONNECT, uc.WsMsgEvents.CONNECT),
+        ],
+    )
+    @pytest.mark.parametrize("hub", [False, True])
+    async def test_suspend_cancels_connection_and_resume_completes_subscription(
+        self, subscription_driver, suspend, resume, hub
+    ):
+        driver = subscription_driver
+        driver._require_connection_before_registry = hub
+        device = driver._add_device_instance(driver.config_manager.get.return_value)
+        if not hub:
+            driver.register_available_entities(device.device_config, device)
+        started, cancelled = asyncio.Event(), asyncio.Event()
+        connect = device.connect
+
+        async def slow_connect():
+            started.set()
+            try:
+                await asyncio.Future()
+            finally:
+                cancelled.set()
+
+        device.connect = slow_connect
+        client = object()
+        await driver.api._subscribe_events(
+            client, {"entity_ids": ["media_player.dev1"]}
+        )
+        await asyncio.wait_for(started.wait(), timeout=1)
+        await driver.api._handle_ws_event_msg(client, suspend, None)
+        await asyncio.wait_for(cancelled.wait(), timeout=1)
+        await self.drain(driver)
+
+        assert not device.is_connected
+        assert driver.api.configured_entities.contains("media_player.dev1") == (not hub)
+        assert driver._entity_subscriptions["media_player.dev1"] == {client}
+        assert not driver._subscription_work_tasks
+
+        # No new subscribe_events message is needed after wake/reconnect.
+        device.connect = connect
+        await driver.api._handle_ws_event_msg(client, resume, None)
+        await self.drain(driver)
+        assert device.is_connected
+        assert driver.api.configured_entities.contains("media_player.dev1")
+
+    @pytest.mark.parametrize("suspend", ["on_r2_enter_standby", "on_r2_disconnect_cmd"])
+    async def test_suspend_cancels_refresh(self, subscription_driver, suspend):
+        driver = subscription_driver
+        driver.create_entities = Mock(return_value=[])
+        await driver.api._subscribe_events(
+            object(), {"entity_ids": ["media_player.dev1"]}
+        )
+        await self.drain(driver)
+        started, cancelled = asyncio.Event(), asyncio.Event()
+
+        async def refresh(entity_id):
+            started.set()
+            try:
+                await asyncio.Future()
+            finally:
+                cancelled.set()
+
+        driver.refresh_entity_state = AsyncMock(side_effect=refresh)
+        entity = media_player.MediaPlayer("media_player.dev1", "Late", [], {})
+        driver.add_entity(entity)
+        await asyncio.wait_for(started.wait(), timeout=1)
+        await getattr(driver, suspend)()
+        assert cancelled.is_set()
+        assert not driver._subscription_refresh_tasks
+        assert driver.api.configured_entities.get(entity.id) is entity
+
+        driver.refresh_entity_state = AsyncMock()
+        await driver.on_r2_exit_standby()
+        await self.drain(driver)
+        driver.refresh_entity_state.assert_awaited_with(entity.id)
+
+    async def test_discovery_during_standby_waits_for_wake(self, subscription_driver):
+        driver = subscription_driver
+        driver.create_entities = Mock(return_value=[])
+        client = object()
+        await driver.api._subscribe_events(
+            client, {"entity_ids": ["media_player.dev1"]}
+        )
+        await self.drain(driver)
+        await driver.on_r2_enter_standby()
+        entity = media_player.MediaPlayer("media_player.dev1", "Late", [], {})
+        driver.add_entity(entity)
+        await self.drain(driver)
+        assert not driver.api.configured_entities.contains(entity.id)
+
+        await driver.on_r2_exit_standby()
+        await self.drain(driver)
+        assert driver.api.configured_entities.get(entity.id) is entity
+
+    @pytest.mark.parametrize("withdraw", [False, True])
+    async def test_subscribe_while_suspended(self, subscription_driver, withdraw):
+        driver = subscription_driver
+        await driver.on_r2_disconnect_cmd()
+        client = object()
+        await driver.api._subscribe_events(
+            client, {"entity_ids": ["media_player.dev1"]}
+        )
+        await self.drain(driver)
+        assert not driver._device_instances
+        if withdraw:
+            await driver.api._unsubscribe_events(
+                client, {"entity_ids": ["media_player.dev1"]}
+            )
+            await self.drain(driver)
+        await driver.on_r2_connect_cmd()
+        await self.drain(driver)
+        assert driver.api.configured_entities.contains("media_player.dev1") == (
+            not withdraw
+        )
+
+    async def test_wake_waits_for_disconnect_cleanup(self, subscription_driver):
+        driver = subscription_driver
+        device = driver._add_device_instance(driver.config_manager.get.return_value)
+        await device.connect()
+        await self.drain(driver)
+        started, release = asyncio.Event(), asyncio.Event()
+        disconnect = device.disconnect
+
+        async def slow_disconnect():
+            started.set()
+            await release.wait()
+            await disconnect()
+
+        device.disconnect = slow_disconnect
+        suspend = asyncio.create_task(driver.on_r2_enter_standby())
+        await asyncio.wait_for(started.wait(), timeout=1)
+        resume = asyncio.create_task(driver.on_r2_exit_standby())
+        await asyncio.sleep(0)
+        assert not resume.done()
+        release.set()
+        await asyncio.gather(suspend, resume)
+        await self.drain(driver)
+        assert device.is_connected
+
+    async def test_unsubscribe_before_wake_task_starts(self, subscription_driver):
+        driver = subscription_driver
+        await driver.on_r2_enter_standby()
+        client = object()
+        await driver.api._subscribe_events(
+            client, {"entity_ids": ["media_player.dev1"]}
+        )
+        await self.drain(driver)
+        await driver.on_r2_exit_standby()
+        await driver.api._unsubscribe_events(
+            client, {"entity_ids": ["media_player.dev1"]}
+        )
+        await self.drain(driver)
+        assert not driver._device_instances
+        assert not driver._entity_subscriptions
+
+    async def test_unsubscribe_after_callback_starts(self, subscription_driver):
+        driver = subscription_driver
+        client = object()
+        callback = asyncio.create_task(
+            driver._on_subscribe_entities(["media_player.dev1"], client)
+        )
+        await asyncio.sleep(0)
+        await driver.api._unsubscribe_events(
+            client, {"entity_ids": ["media_player.dev1"]}
+        )
+        await callback
+        await self.drain(driver)
+        assert not driver._entity_subscriptions
+        assert not driver._device_instances
+
+    async def test_suspend_cancels_connect_command_task(self, subscription_driver):
+        driver = subscription_driver
+        device = driver._add_device_instance(driver.config_manager.get.return_value)
+        started, cancelled = asyncio.Event(), asyncio.Event()
+
+        async def connect():
+            started.set()
+            try:
+                await asyncio.Future()
+            finally:
+                cancelled.set()
+
+        device.connect = connect
+        await driver.on_r2_connect_cmd()
+        await asyncio.wait_for(started.wait(), timeout=1)
+        await driver.on_r2_enter_standby()
+        assert cancelled.is_set()
+        assert not driver._subscription_work_tasks
+
+    async def test_late_connected_event_during_standby(self, subscription_driver):
+        driver = subscription_driver
+        device = driver._add_device_instance(driver.config_manager.get.return_value)
+        await driver.on_r2_enter_standby()
+        # A device may own a background connection which outlives connect().
+        await device.connect()
+        await self.drain(driver)
+        assert not device.is_connected
+        assert not driver.api.available_entities.get_all()
+
+    async def test_suspend_cancels_connection_event_refresh(self, subscription_driver):
+        driver = subscription_driver
+        device = driver._add_device_instance(driver.config_manager.get.return_value)
+        driver.register_available_entities(device.device_config, device)
+        entity = driver.api.available_entities.get("media_player.dev1")
+        driver.api.configured_entities.add(entity)
+        started, cancelled = asyncio.Event(), asyncio.Event()
+
+        async def refresh(entity_id):
+            started.set()
+            try:
+                await asyncio.Future()
+            finally:
+                cancelled.set()
+
+        driver.refresh_entity_state = AsyncMock(side_effect=refresh)
+        await device.connect()
+        await asyncio.wait_for(started.wait(), timeout=1)
+        await driver.on_r2_enter_standby()
+        assert cancelled.is_set()
+        await self.drain(driver)
+        assert not device.is_connected
+
+    async def test_resume_preserves_subscription_override(self, subscription_driver):
+        driver = subscription_driver
+        await driver.on_r2_enter_standby()
+        client = object()
+        await driver.api._subscribe_events(
+            client, {"entity_ids": ["media_player.dev1"]}
+        )
+        await self.drain(driver)
+        entity = media_player.MediaPlayer("media_player.dev1", "Custom", [], {})
+
+        async def subscribe(entity_ids):
+            driver.api.available_entities.add(entity)
+
+        driver.on_subscribe_entities = AsyncMock(side_effect=subscribe)
+        await driver.on_r2_exit_standby()
+        await self.drain(driver)
+        driver.on_subscribe_entities.assert_awaited_once_with([entity.id])
+        assert driver.api.configured_entities.get(entity.id) is entity
 
     @pytest.mark.parametrize("already_connected", [False, True])
     async def test_subscribe_before_registration(
@@ -3965,11 +4214,7 @@ class TestSubscriptionLifecycle:
     ):
         driver = subscription_driver
         device = driver._add_device_instance(driver.config_manager.get.return_value)
-        started, both_started, release = (
-            asyncio.Event(),
-            asyncio.Event(),
-            asyncio.Event(),
-        )
+        started, release = asyncio.Event(), asyncio.Event()
         connect = device.connect
         calls = 0
 
@@ -3977,8 +4222,6 @@ class TestSubscriptionLifecycle:
             nonlocal calls
             calls += 1
             started.set()
-            if calls == 2:
-                both_started.set()
             await release.wait()
             return await connect()
 
@@ -3988,10 +4231,13 @@ class TestSubscriptionLifecycle:
         )
         await asyncio.wait_for(started.wait(), timeout=1)
         await driver.api._handle_ws_event_msg(None, uc.WsMsgEvents.CONNECT, None)
-        await asyncio.wait_for(both_started.wait(), timeout=1)
+        for _ in range(10):
+            await asyncio.sleep(0)
+        assert calls == 1
         release.set()
         await self.drain(driver)
 
+        assert calls == 1
         assert len(driver.api.configured_entities.get_all()) == 1
         assert driver.api.configured_entities.contains("media_player.dev1")
 

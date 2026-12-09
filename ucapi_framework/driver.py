@@ -179,6 +179,12 @@ class BaseIntegrationDriver(Generic[DeviceT, ConfigT]):
         # direct calls to on_subscribe_entities() without a WebSocket client.
         self._entity_subscriptions: dict[str, set[Any]] = {}
         self._subscription_refresh_tasks: dict[str, asyncio.Task[None]] = {}
+        self._subscription_work_tasks: set[asyncio.Task[Any]] = set()
+        self._device_connection_tasks: dict[
+            str, tuple[DeviceT, asyncio.Task[bool]]
+        ] = {}
+        self._subscriptions_suspended = False
+        self._remote_lifecycle_lock = asyncio.Lock()
         self._config_manager = None  # Set via config_manager property
         self.entity_id_separator = "."  # Default separator for entity IDs
         self._pending_setup_task: asyncio.Task | None = (
@@ -290,10 +296,16 @@ class BaseIntegrationDriver(Generic[DeviceT, ConfigT]):
                 for entity_id in entity_ids
                 if websocket in self._entity_subscriptions.get(entity_id, set())
             ]
-            if requested:
-                await self.on_subscribe_entities(requested)
-                # Also support overrides which register directly with ucapi.
-                self._complete_pending_subscriptions()
+            if requested and not self._subscriptions_suspended:
+                task = asyncio.current_task()
+                assert task is not None
+                self._subscription_work_tasks.add(task)
+                try:
+                    await self.on_subscribe_entities(requested)
+                    # Also support overrides which register directly with ucapi.
+                    self._complete_pending_subscriptions()
+                finally:
+                    self._subscription_work_tasks.discard(task)
 
         return subscribe()
 
@@ -342,7 +354,7 @@ class BaseIntegrationDriver(Generic[DeviceT, ConfigT]):
 
     def _complete_entity_subscription(self, entity_id: str) -> None:
         """Configure an available, requested entity and publish its current state."""
-        if entity_id not in self._entity_subscriptions:
+        if self._subscriptions_suspended or entity_id not in self._entity_subscriptions:
             return
         if self.api.configured_entities.contains(entity_id):
             return
@@ -367,7 +379,8 @@ class BaseIntegrationDriver(Generic[DeviceT, ConfigT]):
             # let them run before resolving this subscription's current entity.
             await asyncio.sleep(0)
             if (
-                entity_id in self._entity_subscriptions
+                not self._subscriptions_suspended
+                and entity_id in self._entity_subscriptions
                 and self.api.configured_entities.get(entity_id) is entity
             ):
                 await self.refresh_entity_state(entity_id)
@@ -384,6 +397,62 @@ class BaseIntegrationDriver(Generic[DeviceT, ConfigT]):
                 )
 
         task.add_done_callback(finished)
+
+    def _start_subscription_work(
+        self, coroutine: Coroutine[Any, Any, Any]
+    ) -> asyncio.Task:
+        """Track driver-owned connection/subscription work for suspension."""
+        task = self._loop.create_task(coroutine)
+        self._subscription_work_tasks.add(task)
+        task.add_done_callback(self._subscription_work_tasks.discard)
+        return task
+
+    async def _connect_device(self, device: DeviceT) -> bool:
+        """Share the complete connect override across wake and subscription paths."""
+        if self._subscriptions_suspended:
+            return False
+        device_id = device.identifier
+        pending = self._device_connection_tasks.get(device_id)
+        if pending is not None and pending[0] is device:
+            return await pending[1]
+
+        async def connect() -> bool:
+            if self._subscriptions_suspended:
+                return False
+            return await device.connect()
+
+        task = self._start_subscription_work(connect())
+        entry = (device, task)
+        self._device_connection_tasks[device_id] = entry
+        try:
+            return await task
+        finally:
+            if self._device_connection_tasks.get(device_id) is entry:
+                self._device_connection_tasks.pop(device_id)
+
+    async def _suspend_subscriptions(self) -> None:
+        """Stop active work while retaining intent for wake/reconnect."""
+        self._subscriptions_suspended = True
+        tasks = set(self._subscription_work_tasks)
+        tasks.update(self._subscription_refresh_tasks.values())
+        tasks.discard(asyncio.current_task())
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+    def _resume_subscriptions(self) -> None:
+        was_suspended = self._subscriptions_suspended
+        self._subscriptions_suspended = False
+        if was_suspended and self._entity_subscriptions:
+            self._start_subscription_work(self._resume_pending_subscriptions())
+
+    async def _resume_pending_subscriptions(self) -> None:
+        # Resolve requests when the task starts: clients may have unsubscribed
+        # since wake was queued. Preserve custom on_subscribe_entities overrides.
+        if not self._subscriptions_suspended and self._entity_subscriptions:
+            await self.on_subscribe_entities(list(self._entity_subscriptions))
+            self._complete_pending_subscriptions()
 
     # ========================================================================
     # Remote Two Event Handlers (can be overridden)
@@ -402,10 +471,11 @@ class BaseIntegrationDriver(Generic[DeviceT, ConfigT]):
                 # Custom logic after connect
         """
         _LOG.debug("Client connect command: connecting device(s)")
-        await self.api.set_device_state(ucapi.DeviceStates.CONNECTED)
-        for device in self._device_instances.values():
-            # start background task
-            self._loop.create_task(device.connect())
+        async with self._remote_lifecycle_lock:
+            self._resume_subscriptions()
+            await self.api.set_device_state(ucapi.DeviceStates.CONNECTED)
+            for device in self._device_instances.values():
+                self._start_subscription_work(self._connect_device(device))
 
     async def on_r2_disconnect_cmd(self) -> None:
         """
@@ -415,9 +485,10 @@ class BaseIntegrationDriver(Generic[DeviceT, ConfigT]):
         Override to add custom disconnect logic.
         """
         _LOG.debug("Client disconnect command: disconnecting device(s)")
-        for device in self._device_instances.values():
-            # start background task
-            self._loop.create_task(device.disconnect())
+        async with self._remote_lifecycle_lock:
+            await self._suspend_subscriptions()
+            for device in list(self._device_instances.values()):
+                await device.disconnect()
 
     async def on_r2_enter_standby(self) -> None:
         """
@@ -427,8 +498,10 @@ class BaseIntegrationDriver(Generic[DeviceT, ConfigT]):
         Override to customize standby behavior.
         """
         _LOG.debug("Enter standby event: disconnecting device(s)")
-        for device in self._device_instances.values():
-            await device.disconnect()
+        async with self._remote_lifecycle_lock:
+            await self._suspend_subscriptions()
+            for device in list(self._device_instances.values()):
+                await device.disconnect()
 
     async def on_r2_exit_standby(self) -> None:
         """
@@ -438,9 +511,10 @@ class BaseIntegrationDriver(Generic[DeviceT, ConfigT]):
         Override to customize wake behavior.
         """
         _LOG.debug("Exit standby event: connecting device(s)")
-        for device in self._device_instances.values():
-            # start background task
-            self._loop.create_task(device.connect())
+        async with self._remote_lifecycle_lock:
+            self._resume_subscriptions()
+            for device in self._device_instances.values():
+                self._start_subscription_work(self._connect_device(device))
 
     async def on_subscribe_entities(self, entity_ids: list[str]) -> None:
         """
@@ -462,15 +536,22 @@ class BaseIntegrationDriver(Generic[DeviceT, ConfigT]):
 
         :param entity_ids: List of entity identifiers being subscribed
         """
+        # Record intent even during standby. Wake/reconnect replays it without
+        # requiring the Remote to send another subscribe_events message.
+        for entity_id in entity_ids:
+            self._entity_subscriptions.setdefault(entity_id, {None})
+        if self._subscriptions_suspended or not entity_ids:
+            return
+        await self._start_subscription_work(self._subscribe_entities(entity_ids))
+
+    async def _subscribe_entities(self, entity_ids: list[str]) -> None:
+        """Run cancellable connection and registration work for subscriptions."""
+        if self._subscriptions_suspended:
+            return
         _LOG.debug("Subscribe entities event: %s", entity_ids)
 
         if not entity_ids:
             return
-
-        # Direct callers use the same lifecycle as API events. Event dispatch has
-        # already recorded its client, so avoid adding an anonymous owner there.
-        for entity_id in entity_ids:
-            self._entity_subscriptions.setdefault(entity_id, {None})
 
         # Track which devices existed before this subscribe event
         # Used later to skip state refresh for newly added devices
@@ -581,7 +662,7 @@ class BaseIntegrationDriver(Generic[DeviceT, ConfigT]):
                             "Device %s exists but not connected, starting connection",
                             eid_device_id,
                         )
-                        self._loop.create_task(device.connect())
+                        self._start_subscription_work(self._connect_device(device))
                     continue
 
                 # Device not configured yet, add it with background connect
@@ -685,9 +766,10 @@ class BaseIntegrationDriver(Generic[DeviceT, ConfigT]):
             _LOG.error("Device %s not found in configured devices", device_id)
             return False
 
-        # Check if already connected
-        if device.is_connected:
-            _LOG.debug("Device %s already connected", device_id)
+        # An override can mark the transport connected before finishing its own
+        # initialization. Join that complete attempt before trusting readiness.
+        pending = self._device_connection_tasks.get(device.identifier)
+        if (pending is None or pending[0] is not device) and device.is_connected:
             return True
 
         # Attempt connection with retries
@@ -697,7 +779,7 @@ class BaseIntegrationDriver(Generic[DeviceT, ConfigT]):
                 device_id,
                 attempt,
             )
-            if await device.connect():
+            if await self._connect_device(device):
                 _LOG.info("Device %s connected successfully", device_id)
                 return True
 
@@ -981,7 +1063,7 @@ class BaseIntegrationDriver(Generic[DeviceT, ConfigT]):
 
         if connect:
             # start background connection task (non-blocking)
-            self._loop.create_task(device.connect())
+            self._start_subscription_work(self._connect_device(device))
 
         self.register_available_entities(device_config, device)
 
@@ -1005,7 +1087,7 @@ class BaseIntegrationDriver(Generic[DeviceT, ConfigT]):
 
         # Always connect and wait for completion
         _LOG.debug("Connecting to device %s", device_id)
-        if not await device.connect():
+        if not await self._connect_device(device):
             _LOG.error("Failed to connect to device %s", device_id)
             return False
 
@@ -1450,6 +1532,21 @@ class BaseIntegrationDriver(Generic[DeviceT, ConfigT]):
         :param device_id: Device identifier
         """
         _LOG.debug("Device connected: %s", device_id)
+
+        if self._subscriptions_suspended:
+            async with self._remote_lifecycle_lock:
+                if self._subscriptions_suspended:
+                    device = self._device_instances.get(device_id)
+                    if device is not None:
+                        await device.disconnect()
+                    return
+
+        await self._start_subscription_work(self._handle_device_connected(device_id))
+
+    async def _handle_device_connected(self, device_id: str) -> None:
+        """Keep discovery and connection-triggered refresh cancellable too."""
+        if self._subscriptions_suspended:
+            return
 
         device = self._device_instances.get(device_id)
         if device is None:

@@ -65,11 +65,13 @@ Configuration is just a dataclass. The framework handles JSON serialization, CRU
 from dataclasses import dataclass
 from ucapi_framework import BaseConfigManager
 
+
 @dataclass
 class MyDeviceConfig:
     device_id: str
     name: str
     host: str
+
 
 config = BaseConfigManager("config.json", MyDeviceConfig)
 ```

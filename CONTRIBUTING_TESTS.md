@@ -91,12 +91,13 @@ Use `unittest.mock` for mocking:
 ```python
 from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
+
 @pytest.mark.asyncio
 async def test_http_request(self):
     """Test HTTP request with mocked aiohttp."""
     with patch("aiohttp.ClientSession") as mock_session:
         mock_session.return_value.__aenter__.return_value = AsyncMock()
-        
+
         # Your test code here
 ```
 
@@ -136,9 +137,10 @@ Create concrete implementations for testing:
 ```python
 class ConcreteTestClass(AbstractBaseClass):
     """Concrete implementation for testing."""
-    
+
     def required_method(self):
         return "test_implementation"
+
 
 def test_abstract_class_functionality():
     """Test abstract class through concrete implementation."""
@@ -152,16 +154,17 @@ def test_abstract_class_functionality():
 def test_handles_missing_file(self, temp_config_dir):
     """Test graceful handling of missing config file."""
     manager = ConfigManager(temp_config_dir)
-    
+
     # Should not raise, should return empty/default
     result = manager.load()
-    
+
     assert result == []
+
 
 def test_raises_on_invalid_input(self):
     """Test that invalid input raises appropriate error."""
     obj = MyClass()
-    
+
     with pytest.raises(ValueError, match="Invalid input"):
         obj.process(None)
 ```

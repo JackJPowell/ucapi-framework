@@ -39,6 +39,7 @@ The `__init__` method signature for all device classes now includes an optional 
 ```python
 from ucapi_framework import StatelessHTTPDevice
 
+
 class MyDevice(StatelessHTTPDevice):
     async def verify_connection(self):
         # Access driver if available
@@ -46,7 +47,7 @@ class MyDevice(StatelessHTTPDevice):
             # Can now call driver methods
             sensors = self.driver.filter_entities_by_type("sensor")
             print(f"Found {len(sensors)} sensors")
-        
+
         # Your connection verification logic
         return True
 ```
@@ -58,7 +59,7 @@ The driver automatically passes itself when creating devices:
 device = self._device_class(
     device_config,
     self._available_entities,
-    driver=self  # Automatically passed
+    driver=self,  # Automatically passed
 )
 ```
 
@@ -92,16 +93,17 @@ def add_entity(self, entity: Entity | FrameworkEntity) -> None:
 from ucapi_framework import WebSocketDevice, Entity
 from ucapi import EntityTypes
 
+
 class SmartHomeHub(WebSocketDevice):
     async def on_message(self, message):
         """Handle WebSocket messages from the hub."""
         if message.get("type") == "new_device_discovered":
             # Hub discovered a new light
             light_config = message["device"]
-            
+
             # Create a new light entity using your custom entity class
             new_light = HubLight(self.device_config, self, light_config)
-            
+
             # Dynamically register it with the driver
             if self.driver:
                 self.driver.add_entity(new_light)
@@ -155,13 +157,13 @@ class SmartHomeHub(WebSocketDevice):
     def __init__(self, config, driver=None):
         super().__init__(config, driver=driver)
         self.discovered_devices = []
-    
+
     async def refresh_devices(self):
         """Refresh the list of available devices from the hub."""
         # Fetch latest device list from hub
         devices = await self.hub_api.get_all_devices()
         self.discovered_devices = devices
-        
+
         # Create entities for new devices only - pass list directly
         if self.driver:
             new_entities = [
@@ -170,10 +172,10 @@ class SmartHomeHub(WebSocketDevice):
             ]
             added = self.driver.add_entities(
                 new_entities,
-                skip_existing=True  # Only add new ones
+                skip_existing=True,  # Only add new ones
             )
             _LOG.info(f"Added {len(added)} new lights")
-    
+
     async def force_refresh_all(self):
         """Force refresh all entities, replacing existing ones."""
         if self.driver:
@@ -184,7 +186,7 @@ class SmartHomeHub(WebSocketDevice):
                     HubLight(self.device_config, self, light_config)
                     for light_config in self.discovered_devices
                 ],
-                skip_existing=False  # Remove and re-add existing entities
+                skip_existing=False,  # Remove and re-add existing entities
             )
             _LOG.info(f"Refreshed {len(added)} light entities")
 ```
@@ -236,10 +238,11 @@ New enum for type-safe source specification:
 ```python
 from ucapi_framework import EntitySource
 
+
 class EntitySource(Enum):
-    ALL = "all"              # Query both collections
+    ALL = "all"  # Query both collections
     AVAILABLE = "available"  # Query only available entities
-    CONFIGURED = "configured" # Query only configured entities
+    CONFIGURED = "configured"  # Query only configured entities
 ```
 
 #### Examples
@@ -248,25 +251,22 @@ class EntitySource(Enum):
 from ucapi_framework import BaseIntegrationDriver, EntitySource
 from ucapi import EntityTypes
 
+
 class MyDriver(BaseIntegrationDriver):
     async def custom_logic(self):
         # Get all sensors (both available and configured)
         sensors = self.filter_entities_by_type(EntityTypes.SENSOR)
         for sensor in sensors:
             print(f"Sensor: {sensor.id}, State: {sensor.attributes.get('state')}")
-        
+
         # Get only available lights using enum
-        lights = self.filter_entities_by_type(
-            "light",
-            source=EntitySource.AVAILABLE
-        )
-        
+        lights = self.filter_entities_by_type("light", source=EntitySource.AVAILABLE)
+
         # Get configured media players using string
         players = self.filter_entities_by_type(
-            EntityTypes.MEDIA_PLAYER,
-            source="configured"
+            EntityTypes.MEDIA_PLAYER, source="configured"
         )
-        
+
         # Process entities
         for sensor in sensors:
             print(f"Sensor: {sensor.id}, Value: {sensor.attributes.get('value')}")
@@ -282,13 +282,12 @@ class MyHub(WebSocketDevice):
         """Update all light entities."""
         if not self.driver:
             return
-        
+
         # Get all light entities
         lights = self.driver.filter_entities_by_type(
-            EntityTypes.LIGHT,
-            source=EntitySource.CONFIGURED
+            EntityTypes.LIGHT, source=EntitySource.CONFIGURED
         )
-        
+
         # Update each light
         for light_entity in lights:
             await self.update_light_state(light_entity.id)
@@ -330,16 +329,10 @@ if entity:
     print(f"Found: {entity.name}, State: {entity.attributes.get('state')}")
 
 # Get only from configured entities
-entity = driver.get_entity_by_id(
-    "sensor.bedroom.temp",
-    source=EntitySource.CONFIGURED
-)
+entity = driver.get_entity_by_id("sensor.bedroom.temp", source=EntitySource.CONFIGURED)
 
 # Get only from available entities
-entity = driver.get_entity_by_id(
-    "media_player.zone1",
-    source=EntitySource.AVAILABLE
-)
+entity = driver.get_entity_by_id("media_player.zone1", source=EntitySource.AVAILABLE)
 ```
 
 **Using in Devices:**
@@ -376,22 +369,22 @@ _LOG = logging.getLogger(__name__)
 
 class HubDevice(WebSocketDevice):
     """Hub device that discovers sub-devices dynamically."""
-    
+
     async def on_message(self, message):
         """Handle messages from the hub."""
         msg_type = message.get("type")
-        
+
         if msg_type == "device_discovered":
             await self._handle_new_device(message["device"])
         elif msg_type == "status_update":
             await self._handle_status_update(message)
-    
+
     async def _handle_new_device(self, device_data):
         """Register a newly discovered device."""
         if not self.driver:
             _LOG.warning("No driver reference, cannot add entity")
             return
-        
+
         # Create entity for the new device
         entity_id = f"{device_data['type']}.{self.identifier}.{device_data['id']}"
         new_entity = Entity(
@@ -399,30 +392,30 @@ class HubDevice(WebSocketDevice):
             entity_type=EntityTypes.LIGHT,  # or determine from device_data
             name=device_data["name"],
             features=[light.Features.ON_OFF],
-            attributes={light.Attributes.STATE: light.States.OFF}
+            attributes={light.Attributes.STATE: light.States.OFF},
         )
-        
+
         # Dynamically add to driver
         self.driver.add_entity(new_entity)
         _LOG.info(f"Discovered and added: {entity_id}")
-    
+
     async def _handle_status_update(self, update):
         """Update all entities of a specific type."""
         if not self.driver:
             return
-        
+
         # Get all light entities managed by this hub
         lights = self.driver.filter_entities_by_type(
-            EntityTypes.LIGHT,
-            source=EntitySource.CONFIGURED
+            EntityTypes.LIGHT, source=EntitySource.CONFIGURED
         )
-        
+
         # Filter to just this hub's entities
         hub_lights = [
-            light for light in lights
+            light
+            for light in lights
             if light.id.startswith(f"light.{self.identifier}.")
         ]
-        
+
         # Update each light's state
         for light_entity in hub_lights:
             # Update logic here
@@ -431,11 +424,11 @@ class HubDevice(WebSocketDevice):
 
 class HubDriver(BaseIntegrationDriver):
     """Driver for hub devices with dynamic entity support."""
-    
+
     def __init__(self):
         super().__init__(
             HubDevice,
-            []  # Initial entities - hub will add more dynamically
+            [],  # Initial entities - hub will add more dynamically
         )
 ```
 

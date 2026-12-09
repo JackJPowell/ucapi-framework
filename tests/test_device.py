@@ -2146,6 +2146,7 @@ class TestExternalClientDevice:
 
         device = PartlyConnectingDevice(
             mock_device_config,
+            enable_watchdog=False,
             watchdog_interval=0.05,
             reconnect_delay=0.01,
             max_reconnect_attempts=0,
@@ -2448,7 +2449,8 @@ async def test_standby_cancels_pending_recovery(mock_device_config, monkeypatch,
         def attempts():
             return device.establish_connection.call_count
 
-    driver = Mock(_device_instances={device.identifier: device})
+    driver = BaseIntegrationDriver(type(device), [], loop=asyncio.get_running_loop())
+    driver._device_instances[device.identifier] = device
     try:
         await device.connect()
         assert await clock.next_delay() == 0.5
@@ -2488,9 +2490,13 @@ async def test_external_connect_during_recovery_emits_connected_once(
         clock.advance()
         async with asyncio.timeout(1):
             await client_connected.wait()
-        assert await device.connect() is True
-        assert len(connected) == 1
+        explicit_connect = asyncio.create_task(device.connect())
+        await asyncio.sleep(0)
+        assert not explicit_connect.done()
+        assert not connected
         finishing.set()
+        async with asyncio.timeout(1):
+            assert await explicit_connect is True
         assert await clock.next_delay() == 30
         assert len(connected) == 1
         assert device.connect_client_called == 2
@@ -2509,18 +2515,22 @@ async def test_external_connect_during_recovery_emits_connected_once(
         {"reconnect_backoff_factor": float("inf")},
     ],
 )
-def test_invalid_external_backoff_settings(mock_device_config, kwargs):
+def test_invalid_external_backoff_settings(mock_device_config, kwargs, event_loop):
     with pytest.raises(ValueError):
-        ConcreteExternalClientDevice(mock_device_config, **kwargs)
+        ConcreteExternalClientDevice(mock_device_config, loop=event_loop, **kwargs)
 
 
 @pytest.mark.parametrize("kind", ["websocket", "persistent"])
 @pytest.mark.parametrize("factor", [0.5, float("nan"), float("inf")])
-def test_invalid_connection_loop_backoff_factor(mock_device_config, kind, factor):
+def test_invalid_connection_loop_backoff_factor(
+    mock_device_config, kind, factor, event_loop
+):
     with pytest.raises(ValueError):
         if kind == "websocket":
-            ConcreteWebSocketDevice(mock_device_config, reconnect_backoff_factor=factor)
+            ConcreteWebSocketDevice(
+                mock_device_config, loop=event_loop, reconnect_backoff_factor=factor
+            )
         else:
             ConcretePersistentConnectionDevice(
-                mock_device_config, backoff_factor=factor
+                mock_device_config, loop=event_loop, backoff_factor=factor
             )

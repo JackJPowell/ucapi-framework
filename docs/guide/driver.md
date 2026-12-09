@@ -32,6 +32,18 @@ The driver wires the device and entities together at subscription time. You don'
 
 ## Runtime Entity Definitions
 
+Remote standby and disconnect commands pause subscription processing and cancel
+driver-owned connection and initial state refresh tasks before disconnecting
+devices. Subscription requests and registered definitions are retained. Wake or
+connect resumes pending subscriptions without requiring another subscription
+message. Requests received while paused wait for resume; unsubscribe and client
+disconnection still withdraw them. These controls follow the default driver's
+integration-wide connection lifecycle.
+
+Custom Remote event handlers should call their `super()` implementation to retain
+this behavior. Device implementations must allow cancellation of `connect()` and
+stop any device-owned background connection/recovery tasks in `disconnect()`.
+
 `add_entity()` and `add_entities()` notify capable Remotes when entities are
 discovered at runtime. Replacing an existing entity updates its complete
 definition, including options, while preserving its configured runtime attributes:
@@ -86,6 +98,7 @@ Most integrations work with just the constructor:
 
 ```python
 from ucapi_framework import BaseIntegrationDriver
+
 
 class MyDriver(BaseIntegrationDriver[MyDevice, MyDeviceConfig]):
     def __init__(self):
@@ -237,10 +250,14 @@ This method is used by the **legacy pattern** where devices emit `(entity_id, at
 
 ```python
 # Legacy device emitting attribute dicts (still supported)
-self.events.emit(DeviceEvents.UPDATE, entity_id, {
-    "state": "PLAYING",
-    "volume": 50,
-})
+self.events.emit(
+    DeviceEvents.UPDATE,
+    entity_id,
+    {
+        "state": "PLAYING",
+        "volume": 50,
+    },
+)
 ```
 
 With the coordinator pattern, `on_device_update` is not called for entities that override `sync_state()` — those entities handle their own updates via `push_update()`.
@@ -267,11 +284,13 @@ async def on_device_connected(self, device_id: str) -> None:
     await super().on_device_connected(device_id)
     _LOG.info("Device %s is now online", device_id)
 
+
 async def on_device_disconnected(self, device_id: str) -> None:
     await super().on_device_disconnected(device_id)
     # Mark entities unavailable
     for entity in self._get_framework_entities_for_device(device_id):
         entity.set_unavailable()
+
 
 async def on_device_connection_error(self, device_id: str, message: str) -> None:
     await super().on_device_connection_error(device_id, message)
@@ -286,11 +305,14 @@ Override these to customize Remote Two event handling:
 async def on_r2_connect_cmd(self) -> None:
     await super().on_r2_connect_cmd()
 
+
 async def on_r2_disconnect_cmd(self) -> None:
     await super().on_r2_disconnect_cmd()
 
+
 async def on_r2_enter_standby(self) -> None:
     await super().on_r2_enter_standby()
+
 
 async def on_r2_exit_standby(self) -> None:
     await super().on_r2_exit_standby()
@@ -315,8 +337,8 @@ And parse them back using the driver methods:
 
 ```python
 driver.entity_type_from_entity_id("light.hub_1.bedroom")  # "light"
-driver.device_from_entity_id("light.hub_1.bedroom")        # "hub_1"
-driver.sub_device_from_entity_id("light.hub_1.bedroom")    # "bedroom"
+driver.device_from_entity_id("light.hub_1.bedroom")  # "hub_1"
+driver.sub_device_from_entity_id("light.hub_1.bedroom")  # "bedroom"
 ```
 
 ## Complete Example
@@ -329,6 +351,7 @@ from ucapi import EntityTypes
 import logging
 
 _LOG = logging.getLogger(__name__)
+
 
 class SmartHubDriver(BaseIntegrationDriver[SmartHub, SmartHubConfig]):
     def __init__(self):
@@ -344,8 +367,11 @@ class SmartHubDriver(BaseIntegrationDriver[SmartHub, SmartHubConfig]):
 
     async def on_device_connected(self, device_id: str) -> None:
         await super().on_device_connected(device_id)
-        _LOG.info("Hub %s connected with %d devices", device_id,
-                  len(self._device_instances.get(device_id).lights or []))
+        _LOG.info(
+            "Hub %s connected with %d devices",
+            device_id,
+            len(self._device_instances.get(device_id).lights or []),
+        )
 
     async def on_device_disconnected(self, device_id: str) -> None:
         await super().on_device_disconnected(device_id)
@@ -359,11 +385,14 @@ And the corresponding entity (one per hub device):
 from ucapi import light
 from ucapi_framework import Entity, create_entity_id, EntityTypes
 
+
 class HubLight(light.Light, Entity):
     def __init__(self, hub_config, light_info, hub):
         self._hub = hub
         self._light_id = light_info.id
-        entity_id = create_entity_id(EntityTypes.LIGHT, hub_config.identifier, light_info.id)
+        entity_id = create_entity_id(
+            EntityTypes.LIGHT, hub_config.identifier, light_info.id
+        )
 
         super().__init__(
             entity_id,
@@ -384,10 +413,14 @@ class HubLight(light.Light, Entity):
         light_state = self._hub.get_light(self._light_id)
         if light_state is None:
             return
-        self.update({
-            light.Attributes.STATE: light.States.ON if light_state.on else light.States.OFF,
-            light.Attributes.BRIGHTNESS: light_state.brightness,
-        })
+        self.update(
+            {
+                light.Attributes.STATE: light.States.ON
+                if light_state.on
+                else light.States.OFF,
+                light.Attributes.BRIGHTNESS: light_state.brightness,
+            }
+        )
 
     async def handle_command(self, entity, cmd_id, params):
         match cmd_id:
@@ -396,7 +429,9 @@ class HubLight(light.Light, Entity):
             case light.Commands.OFF:
                 await self._hub.set_light(self._light_id, on=False)
             case light.Commands.BRIGHTNESS:
-                await self._hub.set_light(self._light_id, brightness=params["brightness"])
+                await self._hub.set_light(
+                    self._light_id, brightness=params["brightness"]
+                )
 ```
 
 See the [API Reference](../api/driver.md) for complete documentation of all methods and event handlers.

@@ -2,6 +2,40 @@
 
 The framework provides six base device classes for different connection patterns. Choose the one that matches your device's communication method.
 
+## Connection Lifecycle
+
+All six device classes coordinate their base `connect()` and `disconnect()`
+implementations:
+
+- Concurrent `connect()` calls share an in-flight startup attempt and its result.
+- `disconnect()` cancels and waits for startup before stopping workers and closing
+  resources. A subsequent `connect()` waits for disconnect cleanup to finish.
+- Cancelling a caller awaiting `connect()` cancels the shared startup attempt.
+  Cancelling a caller awaiting `disconnect()` does not interrupt cleanup; the
+  next connection still waits for it.
+- WebSocket and persistent devices retain their existing background connection
+  semantics: a successful `connect()` return means the worker started, not that
+  the network connection is ready. Wait for `DeviceEvents.CONNECTED` for readiness.
+- Stateless HTTP devices still verify reachability on a later explicit
+  `connect()` call. Only overlapping calls share the same verification.
+
+The driver also shares the **complete** device `connect()` call across wake,
+subscription and setup paths. This includes initialization in a subclass after
+`await super().connect()`; direct calls to that subclass's override remain the
+subclass's responsibility.
+
+Resource creation hooks (`create_client()`, `create_websocket()` and
+`establish_connection()`) must propagate cancellation and release any partially
+created resources they have not yet returned to the framework. Lifecycle methods
+should be called from outside these hooks, rather than recursively during startup.
+Custom `disconnect()` overrides must stop their own background workers and call
+the base implementation to retain its lifecycle guarantees.
+
+`WebSocketPollingDevice` retains its `keep_polling_on_disconnect` behavior.
+`connect()` can restore its WebSocket while reusing the existing poller, and a
+normal WebSocket closure releases the socket and ping task. Use `disconnect_all()`
+to stop both transports.
+
 ## Separation of Concerns
 
 The device layer has one job: **manage the connection and store raw hardware state**. It does not know about ucapi entities, attribute keys, or the Remote. When state changes, it calls `push_update()` to signal subscribers.
@@ -47,6 +81,7 @@ For devices with REST APIs where each request creates a new HTTP session.
 from ucapi_framework import StatelessHTTPDevice
 import aiohttp
 
+
 class MyRESTDevice(StatelessHTTPDevice):
     def __init__(self, device_config, config_manager=None):
         super().__init__(device_config, config_manager=config_manager)
@@ -91,7 +126,9 @@ class MyRESTDevice(StatelessHTTPDevice):
         """Send command to device."""
         url = f"http://{self.address}/api/command"
         async with aiohttp.ClientSession() as session:
-            async with session.post(url, json={"command": command, **(params or {})}) as response:
+            async with session.post(
+                url, json={"command": command, **(params or {})}
+            ) as response:
                 response.raise_for_status()
 ```
 
@@ -120,6 +157,7 @@ For devices that need periodic state checks.
 ```python
 from ucapi_framework import PollingDevice
 import aiohttp
+
 
 class MyPollingDevice(PollingDevice):
     def __init__(self, device_config, config_manager=None):
@@ -194,6 +232,7 @@ For devices with WebSocket APIs providing real-time updates.
 from ucapi_framework import WebSocketDevice
 import websockets
 import json
+
 
 class MyWebSocketDevice(WebSocketDevice):
     def __init__(self, device_config, config_manager=None):
@@ -278,6 +317,7 @@ Hybrid device combining WebSocket for real-time updates with polling as a fallba
 ```python
 from ucapi_framework import WebSocketPollingDevice
 
+
 class MyHybridDevice(WebSocketPollingDevice):
     def __init__(self, device_config, config_manager=None):
         super().__init__(
@@ -331,6 +371,7 @@ For devices with persistent TCP connections or custom protocols.
 ```python
 from ucapi_framework import PersistentConnectionDevice
 import asyncio
+
 
 class MyTCPDevice(PersistentConnectionDevice):
     def __init__(self, device_config, config_manager=None):
@@ -410,6 +451,7 @@ call `connect()` recursively. Watchdog recovery also calls `create_client()`.
 ```python
 from ucapi_framework import ExternalClientDevice
 
+
 class MyExternalDevice(ExternalClientDevice):
     def __init__(self, device_config, config_manager=None):
         super().__init__(
@@ -443,6 +485,7 @@ class MyExternalDevice(ExternalClientDevice):
 
     async def create_client(self):
         from some_library import Client
+
         return Client(self.address)
 
     async def connect_client(self) -> None:
