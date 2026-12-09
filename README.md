@@ -61,6 +61,7 @@ class MyDeviceConfig:
     name: str
     host: str
 
+
 config = BaseDeviceManager("config.json", MyDeviceConfig)
 ```
 

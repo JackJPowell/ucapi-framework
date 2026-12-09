@@ -9,9 +9,11 @@ Configuration is just a dataclass:
 ```python
 from dataclasses import dataclass
 
+
 @dataclass
 class MyDeviceConfig:
     """Device configuration."""
+
     identifier: str
     name: str
     host: str
@@ -123,6 +125,7 @@ def on_device_added(device_config: MyDeviceConfig) -> None:
     print(f"Device added: {device_config.name}")
     driver.add_configured_device(device_config)
 
+
 def on_device_removed(device_config: MyDeviceConfig | None) -> None:
     """Called when device is removed."""
     if device_config is None:
@@ -131,6 +134,7 @@ def on_device_removed(device_config: MyDeviceConfig | None) -> None:
     else:
         print(f"Device removed: {device_config.name}")
         driver.remove_device(driver.get_device_id(device_config))
+
 
 config = BaseConfigManager[MyDeviceConfig](
     data_path="./config",

@@ -40,70 +40,58 @@ The direct pattern stores entity references in your device class and calls `upda
 
 ```python
 from ucapi import sensor
-from ucapi_framework import (
-    Entity,
-    PollingDevice,
-    SensorAttributes,
-    create_entity_id
-)
+from ucapi_framework import Entity, PollingDevice, SensorAttributes, create_entity_id
+
 
 class MySensor(sensor.Sensor, Entity):
     """Simple sensor entity."""
-    
+
     def __init__(self, device_config, device, sensor_config):
-        entity_id = create_entity_id(
-            "sensor",
-            device_config.id,
-            sensor_config.id
-        )
-        
+        entity_id = create_entity_id("sensor", device_config.id, sensor_config.id)
+
         super().__init__(
             entity_id,
             sensor_config.name,
             features=[],
             attributes={
                 sensor.Attributes.STATE: sensor.States.UNAVAILABLE,
-                sensor.Attributes.UNIT: sensor_config.unit
-            }
+                sensor.Attributes.UNIT: sensor_config.unit,
+            },
         )
-        
+
         self._device = device
         self.sensor_id = sensor_config.id
 
 
 class MyDevice(PollingDevice):
     """Device with sensors that updates directly."""
-    
+
     def __init__(self, device_config, config_manager=None):
-        super().__init__(
-            device_config,
-            poll_interval=30,
-            config_manager=config_manager
-        )
+        super().__init__(device_config, poll_interval=30, config_manager=config_manager)
         # Store sensors however makes sense for your integration
         # Option 1: By sensor_id (natural lookup key)
         self.sensors = {}  # sensor_id -> MySensor instance
-        
+
         # Option 2: By entity_id
         # self.sensors = {}  # entity_id -> MySensor instance
-        
+
         # Option 3: With runtime data
         # self.sensors = {}  # sensor_id -> {"entity": MySensor, "value": x, "unit": y}
-    
+
     async def poll_device(self):
         """Poll device and update all sensors."""
         # Fetch sensor readings from device API
         readings = await self.api.get_sensor_readings()
-        
+
         for sensor_id, reading in readings.items():
             sensor_entity = self.sensors.get(sensor_id)
             if sensor_entity:
                 # Update directly - clean and obvious!
-                sensor_entity.update(SensorAttributes(
-                    STATE=sensor.States.ON,
-                    VALUE=reading.value,
-                    UNIT=reading.unit
-                ))
+                sensor_entity.update(
+                    SensorAttributes(
+                        STATE=sensor.States.ON, VALUE=reading.value, UNIT=reading.unit
+                    )
+                )
             self.update_entity(entity_id)
 ```
 
@@ -112,36 +100,35 @@ class MyDevice(PollingDevice):
 ```python
 class MyDevice(WebSocketDevice):
     """Device with sensors that updates via registry."""
-    
+
     def __init__(self, device_config, config_manager=None):
         super().__init__(device_config, config_manager=config_manager)
         self.sensor_data = {}
-    
+
     def get_device_attributes(self, entity_id: str) -> SensorAttributes:
         """Return current sensor attributes."""
-        sensor_id = entity_id.split('.')[-1]
+        sensor_id = entity_id.split(".")[-1]
         data = self.sensor_data.get(sensor_id, {})
-        
+
         return SensorAttributes(
             STATE=sensor.States.ON if data else sensor.States.UNAVAILABLE,
-            VALUE=data.get('value'),
-            UNIT=data.get('unit')
+            VALUE=data.get("value"),
+            UNIT=data.get("unit"),
         )
-    
+
     async def handle_message(self, message):
         """Handle incoming WebSocket message."""
-        if message['type'] == 'sensor_update':
-            sensor_id = message['sensor_id']
-            
+        if message["type"] == "sensor_update":
+            sensor_id = message["sensor_id"]
+
             # Update internal state
             self.sensor_data[sensor_id] = {
-                'value': message['value'],
-                'unit': message['unit']
+                "value": message["value"],
+                "unit": message["unit"],
             }
-            
+
             # Push to Remote
             entity_id = f"sensor.{self.device_id}.{sensor_id}"
-
 ```
 
 ### Data Storage Patterns
@@ -190,23 +177,21 @@ The event-based pattern uses `DeviceEvents.UPDATE` event system with an optional
 ```python
 class MyDevice(PollingDevice):
     """Device using event-based sensor updates."""
-    
+
     async def poll_device(self):
         """Poll device and emit update events."""
         readings = await self.get_sensor_readings()
-        
+
         for sensor_id, reading in readings.items():
             entity_id = f"sensor.{self.device_id}.{sensor_id}"
-            
+
             # Emit event - framework handles the rest
             self.events.emit(
                 DeviceEvents.UPDATE,
                 entity_id=entity_id,
                 update=SensorAttributes(
-                    STATE=sensor.States.ON,
-                    VALUE=reading.value,
-                    UNIT=reading.unit
-                )
+                    STATE=sensor.States.ON, VALUE=reading.value, UNIT=reading.unit
+                ),
             )
 ```
 
@@ -215,21 +200,19 @@ class MyDevice(PollingDevice):
 ```python
 class MyDevice(WebSocketDevice):
     """WebSocket device using event-based updates."""
-    
+
     async def handle_message(self, message):
         """Handle incoming WebSocket message."""
-        if message['type'] == 'sensor_update':
+        if message["type"] == "sensor_update":
             entity_id = f"sensor.{self.device_id}.{message['sensor_id']}"
-            
+
             # Emit event with dataclass
             self.events.emit(
                 DeviceEvents.UPDATE,
                 entity_id=entity_id,
                 update=SensorAttributes(
-                    STATE=sensor.States.ON,
-                    VALUE=message['value'],
-                    UNIT=message['unit']
-                )
+                    STATE=sensor.States.ON, VALUE=message["value"], UNIT=message["unit"]
+                ),
             )
 ```
 
@@ -266,8 +249,9 @@ from ucapi_framework import (
     Entity,
     PollingDevice,
     SensorAttributes,
-    create_entity_id
+    create_entity_id,
 )
+
 
 # Sensor configuration
 @dataclass
@@ -276,158 +260,158 @@ class SensorConfig:
     name: str
     unit: str
 
+
 SENSORS = [
     SensorConfig("temp", "Temperature", "°C"),
     SensorConfig("humidity", "Humidity", "%"),
-    SensorConfig("pressure", "Pressure", "hPa")
+    SensorConfig("pressure", "Pressure", "hPa"),
 ]
+
 
 # Entity class
 class MySensor(sensor.Sensor, Entity):
     def __init__(self, device_config, device, sensor_config):
         entity_id = create_entity_id("sensor", device_config.id, sensor_config.id)
-        
+
         super().__init__(
             entity_id,
             sensor_config.name,
             features=[],
             attributes={
                 sensor.Attributes.STATE: sensor.States.UNAVAILABLE,
-                sensor.Attributes.UNIT: sensor_config.unit
-            }
+                sensor.Attributes.UNIT: sensor_config.unit,
+            },
         )
-        
+
         self._device = device
         self.sensor_id = sensor_config.id
-        
+
         # Register with device (for registry pattern)
         device.register_entity(self.id, self)
+
 
 # Device class
 class MyDevice(PollingDevice):
     def __init__(self, device_config, config_manager=None):
-        super().__init__(
-            device_config,
-            poll_interval=30,
-            config_manager=config_manager
-        )
+        super().__init__(device_config, poll_interval=30, config_manager=config_manager)
         self.sensor_data = {}
-    
+
     @property
     def identifier(self) -> str:
         return self._device_config.id
-    
+
     @property
     def name(self) -> str:
         return self._device_config.name
-    
+
     @property
     def address(self) -> str:
         return self._device_config.host
-    
+
     @property
     def log_id(self) -> str:
         return f"Device[{self.identifier}]"
-    
+
     def get_device_attributes(self, entity_id: str) -> SensorAttributes:
         """Return sensor attributes (for registry pattern)."""
-        sensor_id = entity_id.split('.')[-1]
+        sensor_id = entity_id.split(".")[-1]
         data = self.sensor_data.get(sensor_id, {})
-        
+
         return SensorAttributes(
             STATE=sensor.States.ON if data else sensor.States.UNAVAILABLE,
-            VALUE=data.get('value'),
-            UNIT=data.get('unit')
+            VALUE=data.get("value"),
+            UNIT=data.get("unit"),
         )
-    
+
     async def establish_connection(self):
         """Initial connection setup."""
         pass  # Your connection logic
-    
+
     async def poll_device(self):
         """Poll device - demonstrates both patterns."""
         # Simulate getting sensor readings
         readings = {
-            'temp': {'value': 23.5, 'unit': '°C'},
-            'humidity': {'value': 65, 'unit': '%'},
-            'pressure': {'value': 1013, 'unit': 'hPa'}
+            "temp": {"value": 23.5, "unit": "°C"},
+            "humidity": {"value": 65, "unit": "%"},
+            "pressure": {"value": 1013, "unit": "hPa"},
         }
-        
+
         for sensor_id, reading in readings.items():
             # Update internal state
             self.sensor_data[sensor_id] = reading
-            
+
             entity_id = f"sensor.{self.identifier}.{sensor_id}"
-            
+
             # Choose one pattern:
-            
+
+
 # Entity class
 class MySensor(sensor.Sensor, Entity):
     def __init__(self, device_config, device, sensor_config):
         entity_id = create_entity_id("sensor", device_config.id, sensor_config.id)
-        
+
         super().__init__(
             entity_id,
             sensor_config.name,
             features=[],
             attributes={
                 sensor.Attributes.STATE: sensor.States.UNAVAILABLE,
-                sensor.Attributes.UNIT: sensor_config.unit
-            }
+                sensor.Attributes.UNIT: sensor_config.unit,
+            },
         )
-        
+
         self._device = device
         self.sensor_id = sensor_config.id
+
 
 # Device class
 class MyDevice(PollingDevice):
     def __init__(self, device_config, config_manager=None):
-        super().__init__(
-            device_config,
-            poll_interval=30,
-            config_manager=config_manager
-        )
+        super().__init__(device_config, poll_interval=30, config_manager=config_manager)
         # Store sensors by sensor_id for easy lookup
         self.sensors = {}  # sensor_id -> MySensor entity
-    
+
     @property
     def identifier(self) -> str:
         return self._device_config.id
-    
+
     @property
     def name(self) -> str:
         return self._device_config.name
-    
+
     @property
     def address(self) -> str:
         return self._device_config.host
-    
+
     @property
     def log_id(self) -> str:
         return f"Device[{self.identifier}]"
-    
+
     async def establish_connection(self):
         """Initial connection setup."""
         pass  # Your connection logic
-    
+
     async def poll_device(self):
         """Poll device and update sensors."""
         # Simulate getting sensor readings
         readings = {
-            'temp': {'value': 23.5, 'unit': '°C'},
-            'humidity': {'value': 65, 'unit': '%'},
-            'pressure': {'value': 1013, 'unit': 'hPa'}
+            "temp": {"value": 23.5, "unit": "°C"},
+            "humidity": {"value": 65, "unit": "%"},
+            "pressure": {"value": 1013, "unit": "hPa"},
         }
-        
+
         for sensor_id, reading in readings.items():
             sensor_entity = self.sensors.get(sensor_id)
             if sensor_entity:
                 # Direct update - simple and clean!
-                sensor_entity.update(SensorAttributes(
-                    STATE=sensor.States.ON,
-                    VALUE=reading['value'],
-                    UNIT=reading['unit']
-                ))
+                sensor_entity.update(
+                    SensorAttributes(
+                        STATE=sensor.States.ON,
+                        VALUE=reading["value"],
+                        UNIT=reading["unit"],
+                    )
+                )
+
 
 # Driver factory function
 def create_sensor_entities(device_config, device):
@@ -440,10 +424,10 @@ def create_sensor_entities(device_config, device):
         entities.append(entity)
     return entities
 
+
 # Driver setup
 driver = BaseIntegrationDriver(
-    device_class=MyDevice,
-    entity_classes=[create_sensor_entities]
+    device_class=MyDevice, entity_classes=[create_sensor_entities]
 )
 ```
 
@@ -463,8 +447,8 @@ class MyDevice(PollingDevice):
                 sensor.entity_id,
                 {
                     sensor.Attributes.STATE: sensor.States.ON,
-                    sensor.Attributes.VALUE: sensor.current_value
-                }
+                    sensor.Attributes.VALUE: sensor.current_value,
+                },
             )
 ```
 
@@ -476,10 +460,7 @@ class MyDevice(PollingDevice):
         for sensor_id, sensor_entity in self.sensors.items():
             value = await self.read_sensor(sensor_id)
             # Framework handles everything!
-            sensor_entity.update(SensorAttributes(
-                STATE=sensor.States.ON,
-                VALUE=value
-            ))
+            sensor_entity.update(SensorAttributes(STATE=sensor.States.ON, VALUE=value))
 ```
 
 ## Best Practices
@@ -508,10 +489,10 @@ class MyDevice(PollingDevice):
     def __init__(self, device_config):
         super().__init__(device_config)
         self.sensors = {}  # sensor_id -> {
-                           #   "entity": MySensor,
-                           #   "last_update": timestamp,
-                           #   "native_id": device_native_id
-                           # }
+        #   "entity": MySensor,
+        #   "last_update": timestamp,
+        #   "native_id": device_native_id
+        # }
 ```
 
 ### Pattern: Dynamic Sensor Discovery
@@ -524,15 +505,12 @@ class MyDevice(PollingDevice):
         for sensor_info in discovered:
             # Sensors will be created by driver during entity registration
             pass
-    
+
     async def poll_device(self):
         # Update only discovered sensors
         for sensor_id, sensor_entity in self.sensors.items():
             value = await self.read_sensor(sensor_id)
-            sensor_entity.update(SensorAttributes(
-                STATE=sensor.States.ON,
-                VALUE=value
-            ))
+            sensor_entity.update(SensorAttributes(STATE=sensor.States.ON, VALUE=value))
 ```
 
 ## Troubleshooting

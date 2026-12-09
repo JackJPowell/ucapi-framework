@@ -81,6 +81,7 @@ For devices with REST APIs where each request creates a new HTTP session.
 from ucapi_framework import StatelessHTTPDevice
 import aiohttp
 
+
 class MyRESTDevice(StatelessHTTPDevice):
     def __init__(self, device_config, config_manager=None):
         super().__init__(device_config, config_manager=config_manager)
@@ -125,7 +126,9 @@ class MyRESTDevice(StatelessHTTPDevice):
         """Send command to device."""
         url = f"http://{self.address}/api/command"
         async with aiohttp.ClientSession() as session:
-            async with session.post(url, json={"command": command, **(params or {})}) as response:
+            async with session.post(
+                url, json={"command": command, **(params or {})}
+            ) as response:
                 response.raise_for_status()
 ```
 
@@ -154,6 +157,7 @@ For devices that need periodic state checks.
 ```python
 from ucapi_framework import PollingDevice
 import aiohttp
+
 
 class MyPollingDevice(PollingDevice):
     def __init__(self, device_config, config_manager=None):
@@ -228,6 +232,7 @@ For devices with WebSocket APIs providing real-time updates.
 from ucapi_framework import WebSocketDevice
 import websockets
 import json
+
 
 class MyWebSocketDevice(WebSocketDevice):
     def __init__(self, device_config, config_manager=None):
@@ -312,6 +317,7 @@ Hybrid device combining WebSocket for real-time updates with polling as a fallba
 ```python
 from ucapi_framework import WebSocketPollingDevice
 
+
 class MyHybridDevice(WebSocketPollingDevice):
     def __init__(self, device_config, config_manager=None):
         super().__init__(
@@ -365,6 +371,7 @@ For devices with persistent TCP connections or custom protocols.
 ```python
 from ucapi_framework import PersistentConnectionDevice
 import asyncio
+
 
 class MyTCPDevice(PersistentConnectionDevice):
     def __init__(self, device_config, config_manager=None):
@@ -444,6 +451,7 @@ call `connect()` recursively. Watchdog recovery also calls `create_client()`.
 ```python
 from ucapi_framework import ExternalClientDevice
 
+
 class MyExternalDevice(ExternalClientDevice):
     def __init__(self, device_config, config_manager=None):
         super().__init__(
@@ -477,6 +485,7 @@ class MyExternalDevice(ExternalClientDevice):
 
     async def create_client(self):
         from some_library import Client
+
         return Client(self.address)
 
     async def connect_client(self) -> None:

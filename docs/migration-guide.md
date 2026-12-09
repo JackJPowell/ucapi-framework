@@ -58,22 +58,26 @@ import json
 import os
 from typing import TypedDict
 
+
 class PSNDevice(TypedDict):
     """PSN device configuration."""
+
     identifier: str
     name: str
     npsso: str
 
+
 # Global configuration dict
 devices: dict[str, PSNDevice] = {}
 _config_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.json")
+
 
 def _load() -> bool:
     """Load configuration from disk."""
     global devices
     if not os.path.exists(_config_path):
         return True
-    
+
     try:
         with open(_config_path, "r", encoding="utf-8") as f:
             data = json.load(f)
@@ -81,6 +85,7 @@ def _load() -> bool:
         return True
     except Exception as e:
         return False
+
 
 def _store() -> bool:
     """Store configuration to disk."""
@@ -91,10 +96,12 @@ def _store() -> bool:
     except Exception as e:
         return False
 
+
 def add_device(device: PSNDevice) -> bool:
     """Add or update device."""
     devices[device["identifier"]] = device
     return _store()
+
 
 def remove_device(identifier: str) -> bool:
     """Remove device."""
@@ -103,19 +110,23 @@ def remove_device(identifier: str) -> bool:
         return _store()
     return False
 
+
 def get_device(identifier: str) -> PSNDevice | None:
     """Get device by identifier."""
     return devices.get(identifier)
 
+
 def all_devices() -> list[PSNDevice]:
     """Get all configured devices."""
     return list(devices.values())
+
 
 def clear() -> bool:
     """Clear all devices."""
     global devices
     devices = {}
     return _store()
+
 
 # Initialize on import
 _load()
@@ -136,15 +147,19 @@ _load()
 from dataclasses import dataclass
 from ucapi_framework import BaseConfigManager
 
+
 @dataclass
 class PSNDevice:
     """PSN device configuration."""
+
     identifier: str
     name: str
     npsso: str
 
+
 class PSNConfigManager(BaseConfigManager[PSNDevice]):
     """PSN device configuration manager with JSON persistence."""
+
     pass
 ```
 
@@ -161,6 +176,7 @@ class PSNConfigManager(BaseConfigManager[PSNDevice]):
 ```python
 # Old:
 import config
+
 device = config.get_device(device_id)
 config.add_device(new_device)
 all_devices = config.all_devices()
@@ -180,7 +196,7 @@ all_devices = config.all()
 # psn.py - Old approach
 class PSNAccount:
     """PlayStation Network account."""
-    
+
     def __init__(self, identifier: str, name: str, npsso: str):
         self.identifier = identifier
         self.name = name
@@ -189,26 +205,26 @@ class PSNAccount:
         self._ws = None
         self._ws_task = None
         self.events = EventEmitter()
-        
+
     async def connect(self) -> bool:
         """Connect to PSN WebSocket."""
         try:
             # Manual WebSocket setup
             self._ws = await websockets.connect(
                 "wss://psn-api.example.com/ws",
-                extra_headers={"Authorization": f"Bearer {self._npsso}"}
+                extra_headers={"Authorization": f"Bearer {self._npsso}"},
             )
-            
+
             # Manual task management
             self._ws_task = asyncio.create_task(self._receive_loop())
-            
+
             self.events.emit("connected", self.identifier)
             return True
-            
+
         except Exception as e:
             self.events.emit("connection_error", self.identifier, str(e))
             return False
-    
+
     async def _receive_loop(self):
         """Manually manage WebSocket receive loop."""
         try:
@@ -220,7 +236,7 @@ class PSNAccount:
             self.events.emit("connection_error", self.identifier, str(e))
         finally:
             await self.disconnect()
-    
+
     async def disconnect(self) -> None:
         """Disconnect from WebSocket."""
         if self._ws_task:
@@ -230,13 +246,13 @@ class PSNAccount:
             except asyncio.CancelledError:
                 pass
             self._ws_task = None
-            
+
         if self._ws:
             await self._ws.close()
             self._ws = None
-            
+
         self.events.emit("disconnected", self.identifier)
-    
+
     async def _process_message(self, data: dict) -> None:
         """Process received message."""
         self.state = data.get("state", "UNKNOWN")
@@ -259,24 +275,22 @@ from ucapi_framework_ import WebSocketDevice
 import websockets
 import json
 
+
 class PSNAccount(WebSocketDevice):
     """PlayStation Network account using WebSocketDevice base."""
-    
+
     def __init__(self, device_config):
-        super().__init__(
-            identifier=device_config.identifier,
-            name=device_config.name
-        )
+        super().__init__(identifier=device_config.identifier, name=device_config.name)
         self._npsso = device_config.npsso
         self.state = "OFF"
-    
+
     async def create_websocket(self):
         """Create WebSocket connection - called by base class."""
         return await websockets.connect(
             "wss://psn-api.example.com/ws",
-            extra_headers={"Authorization": f"Bearer {self._npsso}"}
+            extra_headers={"Authorization": f"Bearer {self._npsso}"},
         )
-    
+
     async def handle_message(self, message: str) -> None:
         """Handle received WebSocket message - called by base class."""
         data = json.loads(message)
@@ -301,10 +315,11 @@ class MyDevice(StatelessHTTPDevice):
     async def verify_connection(self) -> bool:
         """Test connection."""
         return await self._make_request("/status")
-    
+
     async def handle_data_from_device(self, data: dict) -> None:
         """Process response."""
         pass
+
 
 # For polling devices:
 class MyDevice(PollingDevice):
@@ -312,9 +327,9 @@ class MyDevice(PollingDevice):
         super().__init__(
             identifier=config.device_id,
             name=config.name,
-            poll_interval=5.0  # Poll every 5 seconds
+            poll_interval=5.0,  # Poll every 5 seconds
         )
-    
+
     async def poll_device(self) -> None:
         """Fetch and process state."""
         state = await self._fetch_state()
@@ -330,13 +345,14 @@ class MyDevice(PollingDevice):
 import config
 from ucapi import SetupDriver, SetupError, SetupComplete
 
+
 class PSNSetupFlow:
     """Manual setup flow implementation."""
-    
+
     def __init__(self):
         self._setup_step = "START"
         self._pending_device = None
-    
+
     async def handle_setup_request(self, msg):
         """Handle initial setup request."""
         if msg.reconfigure:
@@ -344,7 +360,7 @@ class PSNSetupFlow:
         else:
             config.clear()
             return await self._show_manual_entry()
-    
+
     async def handle_user_data_response(self, msg):
         """Route user responses to appropriate handlers."""
         if self._setup_step == "CONFIGURATION_MODE":
@@ -352,38 +368,42 @@ class PSNSetupFlow:
         elif self._setup_step == "MANUAL_ENTRY":
             return await self._handle_manual_entry_response(msg)
         # ... more manual routing
-    
+
     async def _show_configuration_mode(self):
         """Show configuration mode screen."""
         self._setup_step = "CONFIGURATION_MODE"
         devices = config.all_devices()
-        
+
         choices = [{"id": d["identifier"], "label": d["name"]} for d in devices]
-        
+
         return RequestUserInput(
             title="PSN Configuration",
             settings=[
                 {
                     "id": "choice",
                     "label": "Configured Devices",
-                    "field": {"dropdown": {"items": choices}}
+                    "field": {"dropdown": {"items": choices}},
                 },
                 {
                     "id": "action",
                     "label": "Action",
-                    "field": {"dropdown": {"items": [
-                        {"id": "add", "label": "Add Device"},
-                        {"id": "remove", "label": "Remove Device"},
-                    ]}}
-                }
-            ]
+                    "field": {
+                        "dropdown": {
+                            "items": [
+                                {"id": "add", "label": "Add Device"},
+                                {"id": "remove", "label": "Remove Device"},
+                            ]
+                        }
+                    },
+                },
+            ],
         )
-    
+
     async def _handle_configuration_action(self, msg):
         """Handle configuration mode actions."""
         action = msg.input_values.get("action")
         choice = msg.input_values.get("choice")
-        
+
         if action == "add":
             return await self._show_manual_entry()
         elif action == "remove":
@@ -391,7 +411,7 @@ class PSNSetupFlow:
                 return SetupComplete()
             return SetupError()
         # ... more manual action handling
-    
+
     async def _show_manual_entry(self):
         """Show manual entry form."""
         self._setup_step = "MANUAL_ENTRY"
@@ -399,32 +419,36 @@ class PSNSetupFlow:
             title="Add PSN Account",
             settings=[
                 {"id": "name", "label": "Name", "field": {"text": {"value": ""}}},
-                {"id": "npsso", "label": "NPSSO Token", "field": {"text": {"value": ""}}},
-            ]
+                {
+                    "id": "npsso",
+                    "label": "NPSSO Token",
+                    "field": {"text": {"value": ""}},
+                },
+            ],
         )
-    
+
     async def _handle_manual_entry_response(self, msg):
         """Handle manual entry response."""
         name = msg.input_values["name"]
         npsso = msg.input_values["npsso"]
-        
+
         # Create device config
         device_config = {
             "identifier": npsso[:8],  # Use part of token as ID
             "name": name,
             "npsso": npsso,
         }
-        
+
         # Check for duplicates
         if config.get_device(device_config["identifier"]):
             return SetupError(error_type=IntegrationSetupError.DEVICE_EXISTS)
-        
+
         # Save configuration
         if not config.add_device(device_config):
             return SetupError()
-        
+
         return SetupComplete()
-    
+
     # ... more methods for backup/restore, etc.
 ```
 
@@ -444,13 +468,14 @@ from ucapi_framework_ import BaseSetupFlow
 from ucapi import IntegrationSetupError
 import config
 
+
 class PSNSetupFlow(BaseSetupFlow[config.PSNDevice]):
     """PSN setup flow using BaseSetupFlow."""
-    
+
     async def discover_devices(self) -> list:
         """PSN doesn't support auto-discovery."""
         return []
-    
+
     def get_manual_entry_fields(self) -> list[dict]:
         """Define manual entry fields."""
         return [
@@ -465,26 +490,26 @@ class PSNSetupFlow(BaseSetupFlow[config.PSNDevice]):
                 "field": {"text": {"value": ""}},
             },
         ]
-    
+
     def create_device_from_manual_entry(
         self, input_values: dict[str, str]
     ) -> config.PSNDevice:
         """Create device config from manual entry."""
         name = input_values["name"]
         npsso = input_values["npsso"]
-        
+
         return config.PSNDevice(
             identifier=npsso[:8],  # Use part of token as ID
             name=name,
             npsso=npsso,
         )
-    
+
     def create_device_from_discovery(
         self, device_id: str, discovery_data: dict
     ) -> config.PSNDevice:
         """Not used - PSN doesn't support discovery."""
         raise NotImplementedError()
-    
+
     def get_device_name(self, device_config: config.PSNDevice) -> str:
         """Extract device name."""
         return device_config.name
@@ -526,6 +551,7 @@ _LOOP = asyncio.get_event_loop()
 api = uc.IntegrationAPI(_LOOP)
 _configured_accounts: dict[str, PSNAccount] = {}
 
+
 @api.listens_to(ucapi.Events.CONNECT)
 async def on_r2_connect_cmd() -> None:
     """Manually connect all devices."""
@@ -534,12 +560,14 @@ async def on_r2_connect_cmd() -> None:
     for account in _configured_accounts.values():
         await account.connect()
 
+
 @api.listens_to(ucapi.Events.DISCONNECT)
 async def on_r2_disconnect_cmd():
     """Manually disconnect all devices."""
     _LOG.debug("Disconnect command")
     for account in _configured_accounts.values():
         await account.disconnect()
+
 
 @api.listens_to(ucapi.Events.ENTER_STANDBY)
 async def on_r2_enter_standby() -> None:
@@ -548,13 +576,14 @@ async def on_r2_enter_standby() -> None:
     for account in _configured_accounts.values():
         await account.disconnect()
 
+
 @api.listens_to(ucapi.Events.SUBSCRIBE_ENTITIES)
 async def on_subscribe_entities(entity_ids: list[str]) -> None:
     """Manually subscribe to entities."""
     _LOG.debug("Subscribe: %s", entity_ids)
     for entity_id in entity_ids:
         account_id = entity_id  # entity_id IS account_id for PSN
-        
+
         # Check if already configured
         if account_id in _configured_accounts:
             account = _configured_accounts[account_id]
@@ -563,11 +592,12 @@ async def on_subscribe_entities(entity_ids: list[str]) -> None:
                 entity_id, {media_player.Attributes.STATE: state}
             )
             continue
-        
+
         # Load from config
         device_config = config.get_device(account_id)
         if device_config:
             _add_configured_account(device_config)
+
 
 def _add_configured_account(device_config: dict) -> None:
     """Manually create and wire up account."""
@@ -576,18 +606,19 @@ def _add_configured_account(device_config: dict) -> None:
         name=device_config["name"],
         npsso=device_config["npsso"],
     )
-    
+
     # Manual event handler setup
     account.events.on("connected", _on_account_connected)
     account.events.on("disconnected", _on_account_disconnected)
     account.events.on("connection_error", _on_account_error)
     account.events.on("state_changed", _on_state_changed)
-    
+
     _configured_accounts[account.identifier] = account
-    
+
     # Manual entity creation
     entity = _create_media_player_entity(account)
     api.available_entities.add(entity)
+
 
 def _on_state_changed(account_id: str, state: str) -> None:
     """Manually update entity state."""
@@ -595,6 +626,7 @@ def _on_state_changed(account_id: str, state: str) -> None:
     api.configured_entities.update_attributes(
         account_id, {media_player.Attributes.STATE: mapped_state}
     )
+
 
 def _map_psn_state(psn_state: str) -> media_player.States:
     """Manually map states."""
@@ -607,6 +639,7 @@ def _map_psn_state(psn_state: str) -> media_player.States:
             return media_player.States.OFF
         case _:
             return media_player.States.UNKNOWN
+
 
 # ... more manual setup
 ```
@@ -638,27 +671,25 @@ from setup_flow import PSNSetupFlow
 _LOG = logging.getLogger("driver")
 _LOOP = asyncio.get_event_loop()
 
+
 class PSNIntegrationDriver(BaseIntegrationDriver[PSNAccount, PSNDevice]):
     """PSN Integration driver."""
-    
+
     def __init__(self):
-        super().__init__(
-            device_class=PSNAccount,
-            entity_classes=[PSNMediaPlayer]
-        )
-    
+        super().__init__(device_class=PSNAccount, entity_classes=[PSNMediaPlayer])
+
     # ========================================================================
     # Required Methods - Integration-Specific Logic
     # ========================================================================
-    
+
     def device_from_entity_id(self, entity_id: str) -> str | None:
         """Extract device ID from entity ID."""
         return entity_id  # For PSN, entity_id IS the device_id
-    
+
     def get_entity_ids_for_device(self, device_id: str) -> list[str]:
         """Get entity IDs for a device."""
         return [device_id]  # One media_player per account
-    
+
     def map_device_state(self, device_state: Any) -> media_player.States:
         """Map PSN state to media player state."""
         match device_state:
@@ -670,12 +701,13 @@ class PSNIntegrationDriver(BaseIntegrationDriver[PSNAccount, PSNDevice]):
                 return media_player.States.OFF
             case _:
                 return media_player.States.UNKNOWN
-    
+
     def create_entities(
         self, device_config: PSNDevice, device: PSNAccount
     ) -> list[PSNMediaPlayer]:
         """Create entity instances for a device."""
         return [PSNMediaPlayer(device_config, device)]
+
 
 # Create driver instance
 driver = PSNIntegrationDriver(_LOOP)
@@ -709,6 +741,7 @@ driver.register_setup_handler(PSNSetupFlow, config.PSNDeviceManager)
 import ucapi
 from ucapi import MediaPlayer
 
+
 async def create_media_player_entity(account_id: str, name: str) -> MediaPlayer:
     """Create media player entity - referenced global state."""
     entity = MediaPlayer(
@@ -720,10 +753,12 @@ async def create_media_player_entity(account_id: str, name: str) -> MediaPlayer:
     )
     return entity
 
+
 # Command handler referenced global _configured_accounts dict
 async def media_player_cmd_handler(entity, cmd_id, params):
     """Handler that needs global state."""
     import driver  # Circular import!
+
     account = driver._configured_accounts.get(entity.id)
     if not account:
         return ucapi.StatusCodes.NOT_FOUND
@@ -749,13 +784,14 @@ from psn import PSNAccount
 
 _LOG = logging.getLogger(__name__)
 
+
 class PSNMediaPlayer(MediaPlayer):
     """PSN Media Player entity with device reference."""
-    
+
     def __init__(self, device_config: PSNDevice, device: PSNAccount):
         """Initialize with device instance - no global state."""
         self._device = device
-        
+
         super().__init__(
             identifier=device_config.identifier,
             name=EntityName(device_config.name, "en"),
@@ -769,22 +805,22 @@ class PSNMediaPlayer(MediaPlayer):
             device_class=media_player.DeviceClasses.STREAMING_BOX,
             cmd_handler=self.handle_command,
         )
-    
+
     async def handle_command(
         self, entity: MediaPlayer, cmd_id: str, params: dict[str, Any] | None
     ) -> StatusCodes:
         """Handle media player commands - uses self._device."""
         _LOG.info("Command: %s %s", cmd_id, params)
-        
+
         # Direct device reference - no global lookup!
         if cmd_id == media_player.Commands.ON:
             await self._device.turn_on()
             return StatusCodes.OK
-        
+
         if cmd_id == media_player.Commands.OFF:
             await self._device.turn_off()
             return StatusCodes.OK
-        
+
         return StatusCodes.NOT_IMPLEMENTED
 ```
 
@@ -832,9 +868,9 @@ class MySetupFlow(BaseSetupFlow[MyDeviceConfig]):
             title="API Configuration",
             settings=[
                 {"id": "api_key", "label": "API Key", "field": {"text": {...}}},
-            ]
+            ],
         )
-    
+
     async def discover_devices(self):
         """Use credentials from self._pre_discovery_data."""
         api_key = self._pre_discovery_data.get("api_key")
@@ -852,8 +888,9 @@ async def get_additional_configuration_screen(self, device_config, previous_inpu
         title="Zone Configuration",
         settings=[
             {"id": "zone", "label": "Zone", "field": {"dropdown": {...}}},
-        ]
+        ],
     )
+
 
 async def handle_additional_configuration_response(self, msg):
     """Update device config with zone."""
@@ -872,10 +909,12 @@ import pytest
 from myintegration.driver import MyDriver
 from myintegration.config import MyDeviceConfig
 
+
 @pytest.fixture
 def driver():
     loop = asyncio.get_event_loop()
     return MyDriver(loop)
+
 
 @pytest.fixture
 def device_config():
@@ -885,11 +924,13 @@ def device_config():
         host="192.168.1.100",
     )
 
+
 async def test_device_creation(driver, device_config):
     """Test device lifecycle without global state."""
     device = driver._device_class(device_config)
     assert device.identifier == "test123"
     assert device.name == "Test Device"
+
 
 async def test_state_mapping(driver):
     """Test state mapping."""

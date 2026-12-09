@@ -42,9 +42,11 @@ Let's build a simple integration for a device with a REST API.
 # config.py
 from dataclasses import dataclass
 
+
 @dataclass
 class MyDeviceConfig:
     """Device configuration."""
+
     identifier: str
     name: str
     host: str
@@ -58,40 +60,41 @@ class MyDeviceConfig:
 from ucapi_framework import StatelessHTTPDevice
 import aiohttp
 
+
 class MyDevice(StatelessHTTPDevice):
     """Device implementation."""
-    
+
     @property
     def identifier(self) -> str:
         return self._device_config.identifier
-    
+
     @property
     def name(self) -> str:
         return self._device_config.name
-    
+
     @property
     def address(self) -> str:
         return self._device_config.host
-    
+
     @property
     def log_id(self) -> str:
         return f"MyDevice[{self.identifier}]"
-    
+
     async def verify_connection(self) -> None:
         """Verify device is reachable."""
         url = f"http://{self.address}/api/status"
         headers = {"Authorization": f"Bearer {self._device_config.api_key}"}
-        
+
         async with aiohttp.ClientSession() as session:
             async with session.get(url, headers=headers) as response:
                 response.raise_for_status()
-    
+
     async def send_command(self, command: str) -> None:
         """Send a command to the device."""
         url = f"http://{self.address}/api/command"
         headers = {"Authorization": f"Bearer {self._device_config.api_key}"}
         data = {"command": command}
-        
+
         async with aiohttp.ClientSession() as session:
             async with session.post(url, json=data, headers=headers) as response:
                 response.raise_for_status()
@@ -106,17 +109,16 @@ For simple integrations, you often don't need to create your own driver class - 
 from ucapi import MediaPlayer, media_player
 from ucapi_framework import create_entity_id, EntityTypes, Entity
 
+
 class MyMediaPlayer(MediaPlayer, Entity):
     """Media player entity for MyDevice."""
-    
+
     def __init__(self, device_config, device):
         """Initialize the media player entity."""
         entity_id = create_entity_id(
-            EntityTypes.MEDIA_PLAYER,
-            device_config.identifier,
-            "player"
+            EntityTypes.MEDIA_PLAYER, device_config.identifier, "player"
         )
-        
+
         super().__init__(
             entity_id,
             device_config.name,
@@ -133,8 +135,10 @@ class MyMediaPlayer(MediaPlayer, Entity):
         )
         self._device = device
         self._device_config = device_config
-    
-    async def handle_command(self, entity_id: str, cmd_id: str, params: dict | None) -> None:
+
+    async def handle_command(
+        self, entity_id: str, cmd_id: str, params: dict | None
+    ) -> None:
         """Handle entity commands."""
         if cmd_id == media_player.Commands.ON:
             await self._device.send_command("power_on")
@@ -153,9 +157,10 @@ from ucapi_framework import BaseSetupFlow
 from ucapi.api_definitions import RequestUserInput
 from .config import MyDeviceConfig
 
+
 class MySetupFlow(BaseSetupFlow[MyDeviceConfig]):
     """Setup flow for manual device entry."""
-    
+
     def get_manual_entry_form(self) -> RequestUserInput:
         """Return the manual entry form."""
         return RequestUserInput(
@@ -178,11 +183,13 @@ class MySetupFlow(BaseSetupFlow[MyDeviceConfig]):
                 },
             ],
         )
-    
+
     async def query_device(self, input_values: dict) -> MyDeviceConfig:
         """Create device config from user input."""
         return MyDeviceConfig(
-            identifier=input_values.get("identifier", input_values["host"].replace(".", "_")),
+            identifier=input_values.get(
+                "identifier", input_values["host"].replace(".", "_")
+            ),
             name=input_values["name"],
             host=input_values["host"],
             api_key=input_values.get("api_key", ""),
@@ -205,10 +212,11 @@ from .config import MyDeviceConfig
 
 _LOG = logging.getLogger(__name__)
 
+
 async def main():
     """Main entry point."""
     logging.basicConfig(level=logging.INFO)
-    
+
     driver = BaseIntegrationDriver(
         device_class=MyDevice,
         entity_classes=[MyMediaPlayer],
@@ -232,7 +240,6 @@ async def main():
 
 if __name__ == "__main__":
     asyncio.run(main())
-
 ```
 
 **Key Points:**

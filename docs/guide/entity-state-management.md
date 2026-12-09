@@ -34,6 +34,7 @@ self.update(self.attributes)
 from ucapi import media_player
 from ucapi_framework.entities import MediaPlayerEntity
 
+
 class MyMediaPlayer(MediaPlayerEntity):
     def __init__(self, device_config, device):
         entity_id = f"media_player.{device_config.id}"
@@ -45,9 +46,7 @@ class MyMediaPlayer(MediaPlayerEntity):
                 media_player.Features.VOLUME,
                 media_player.Features.MEDIA_TITLE,
             ],
-            attributes={
-                media_player.Attributes.STATE: media_player.States.UNKNOWN
-            }
+            attributes={media_player.Attributes.STATE: media_player.States.UNKNOWN},
         )
         self._device = device
 
@@ -57,14 +56,14 @@ class MyMediaPlayer(MediaPlayerEntity):
             await self._device.turn_on()
             # Update state - automatically pushes to Remote
             self.set_state(media_player.States.ON)
-            
+
         elif cmd_id == media_player.Commands.OFF:
             await self._device.turn_off()
             self.set_state(media_player.States.OFF)
-            
+
         elif cmd_id == media_player.Commands.VOLUME:
-            await self._device.set_volume(params['volume'])
-            self.set_volume(params['volume'])
+            await self._device.set_volume(params["volume"])
+            self.set_volume(params["volume"])
 
         return ucapi.StatusCodes.OK
 ```
@@ -128,7 +127,7 @@ entity.set_attributes(
     state=media_player.States.PLAYING,
     volume=50,
     media_title="Song Title",
-    update=False  # Don't push yet
+    update=False,  # Don't push yet
 )
 # Later...
 entity.update({...})  # Push when ready
@@ -143,16 +142,16 @@ class MyDevice(BaseDeviceInterface):
     def __init__(self, device_config, driver=None):
         super().__init__(device_config, driver=driver)
         self.entity = None  # Will be set after entity creation
-        
+
     async def on_state_update(self, state_data):
         """Handle state updates from the device."""
         if self.entity:
             # Update entity state directly
             self.entity.set_attributes(
-                state=self.map_state(state_data['status']),
-                volume=state_data.get('volume'),
-                media_title=state_data.get('track_title'),
-                media_artist=state_data.get('track_artist'),
+                state=self.map_state(state_data["status"]),
+                volume=state_data.get("volume"),
+                media_title=state_data.get("track_title"),
+                media_artist=state_data.get("track_artist"),
             )
 ```
 
@@ -163,8 +162,8 @@ class MyDevice(BaseDeviceInterface):
 ```python
 # Each setter immediately pushes to Remote
 self.set_state(media_player.States.PLAYING)  # Update sent
-self.set_volume(75)                           # Update sent
-self.set_media_title("Song")                  # Update sent
+self.set_volume(75)  # Update sent
+self.set_media_title("Song")  # Update sent
 # Result: 3 separate update calls to Remote
 ```
 
@@ -242,7 +241,7 @@ class MyDevice(BaseDeviceInterface):
         self.state = media_player.States.UNKNOWN
         self.volume = 0
         self.media_title = None
-    
+
     def get_device_attributes(self, entity_id):
         """Return entity attributes."""
         return {
@@ -251,16 +250,17 @@ class MyDevice(BaseDeviceInterface):
             media_player.Attributes.MEDIA_TITLE: self.media_title,
         }
 
+
 class MyMediaPlayer(media_player.MediaPlayer):
     def __init__(self, device_config, device):
         self._device = device
         super().__init__(...)
-    
+
     async def handle_command(self, entity_id, cmd_id, params):
         if cmd_id == media_player.Commands.VOLUME:
-            await self._device.set_volume(params['volume'])
+            await self._device.set_volume(params["volume"])
             # Update device state
-            self._device.volume = params['volume']
+            self._device.volume = params["volume"]
             # Trigger refresh
             await self._driver.refresh_entity_state(entity_id)
 ```
@@ -274,16 +274,17 @@ class MyDevice(BaseDeviceInterface):
         super().__init__(device_config)
         # No state tracking needed!
 
+
 class MyMediaPlayer(MediaPlayerEntity):
     def __init__(self, device_config, device):
         self._device = device
         super().__init__(...)
-    
+
     async def handle_command(self, entity_id, cmd_id, params):
         if cmd_id == media_player.Commands.VOLUME:
-            await self._device.set_volume(params['volume'])
+            await self._device.set_volume(params["volume"])
             # Update entity state directly - no device involvement!
-            self.set_volume(params['volume'])
+            self.set_volume(params["volume"])
 ```
 
 ## Available Attributes

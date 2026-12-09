@@ -13,7 +13,7 @@ from ucapi_framework import BaseSetupFlow, BaseIntegrationDriver
 driver = MyDriver(
     device_class=MyDevice,
     entity_classes=[MediaPlayer],
-    driver_id="mydriver"  # Optional: enables auto-fetch of current version during migration and thus is only needed if migration is supported
+    driver_id="mydriver",  # Optional: enables auto-fetch of current version during migration and thus is only needed if migration is supported
 )
 
 # Create setup handler - driver_id is automatically extracted from driver
@@ -69,9 +69,10 @@ The simplest setup flow requires implementing `get_manual_entry_form()` and `que
 from ucapi_framework import BaseSetupFlow
 from ucapi.api_definitions import RequestUserInput
 
+
 class MySetupFlow(BaseSetupFlow[MyDeviceConfig]):
     """Minimal setup flow."""
-    
+
     def get_manual_entry_form(self) -> RequestUserInput:
         """Define the manual entry form."""
         return RequestUserInput(
@@ -89,11 +90,13 @@ class MySetupFlow(BaseSetupFlow[MyDeviceConfig]):
                 },
             ],
         )
-    
+
     async def query_device(self, input_values: dict) -> MyDeviceConfig:
         """Create config from user input (works for both manual and discovery)."""
         return MyDeviceConfig(
-            identifier=input_values.get("identifier", input_values["address"].replace(".", "_")),
+            identifier=input_values.get(
+                "identifier", input_values["address"].replace(".", "_")
+            ),
             name=input_values["name"],
             host=input_values["address"],
         )
@@ -146,13 +149,12 @@ async def get_pre_discovery_screen(self) -> RequestUserInput | None:
         ],
     )
 
-async def handle_pre_discovery_response(
-    self, msg: UserDataResponse
-) -> SetupAction:
+
+async def handle_pre_discovery_response(self, msg: UserDataResponse) -> SetupAction:
     """Process pre-discovery input."""
     # Data is automatically stored in self._pre_discovery_data
     # and merged with manual entry input later
-    
+
     # Continue to discovery
     return await self._handle_discovery()
 ```
@@ -204,6 +206,7 @@ async def get_additional_configuration_screen(
         ],
     )
 
+
 async def handle_additional_configuration_response(
     self, msg: UserDataResponse
 ) -> SetupAction:
@@ -251,29 +254,26 @@ Define a class method on your device for validation:
 from ucapi_framework import StatelessHTTPDevice
 import aiohttp
 
+
 class MyDevice(StatelessHTTPDevice):
     @classmethod
     async def validate_connection(cls, host: str, token: str) -> dict:
         """Validate connection and return device info.
-        
+
         This method can be called during setup without creating a device instance.
         """
         async with aiohttp.ClientSession() as session:
             async with session.get(
-                f"http://{host}/api/info",
-                headers={"Authorization": f"Bearer {token}"}
+                f"http://{host}/api/info", headers={"Authorization": f"Bearer {token}"}
             ) as resp:
                 if resp.status != 200:
                     raise ConnectionError(f"Connection failed: {resp.status}")
                 return await resp.json()
-    
+
     async def connect(self):
         """Connect to device - can reuse validation logic."""
         try:
-            info = await self.validate_connection(
-                self._config.host,
-                self._config.token
-            )
+            info = await self.validate_connection(self._config.host, self._config.token)
             self._model = info.get("model")
             self._firmware = info.get("firmware")
             return True
@@ -290,17 +290,16 @@ class MySetupFlow(BaseSetupFlow[MyDeviceConfig]):
         try:
             # self.device_class is available via the framework
             info = await self.device_class.validate_connection(
-                host=input_values["host"],
-                token=input_values["token"]
+                host=input_values["host"], token=input_values["token"]
             )
-            
+
             return MyDeviceConfig(
                 identifier=info["device_id"],
                 name=info.get("name", input_values["name"]),
                 host=input_values["host"],
                 token=input_values["token"],
                 model=info["model"],
-                firmware=info["firmware"]
+                firmware=info["firmware"],
             )
         except ConnectionError as e:
             _LOG.error("Connection validation failed: %s", e)
@@ -322,36 +321,34 @@ For complex APIs, you can also use a separate API client class:
 ```python
 class MyAPIClient:
     """Standalone API client for device communication."""
-    
+
     async def get_device_info(self, host: str, token: str) -> dict:
         """Get device information."""
         async with aiohttp.ClientSession() as session:
             async with session.get(f"http://{host}/api/info") as resp:
                 return await resp.json()
 
+
 # In device:
 class MyDevice(StatelessHTTPDevice):
     def __init__(self, config):
         super().__init__(config)
         self._client = MyAPIClient()
-    
+
     async def connect(self):
-        info = await self._client.get_device_info(
-            self._config.host,
-            self._config.token
-        )
+        info = await self._client.get_device_info(self._config.host, self._config.token)
         return info is not None
+
 
 # In setup:
 class MySetupFlow(BaseSetupFlow):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self._client = MyAPIClient()
-    
+
     async def query_device(self, input_values):
         info = await self._client.get_device_info(
-            input_values["host"],
-            input_values["token"]
+            input_values["host"], input_values["token"]
         )
         return MyDeviceConfig(...)
 ```
@@ -367,22 +364,21 @@ async def query_device(self, input_values: dict) -> MyDeviceConfig | RequestUser
     """Query device and optionally show more screens."""
     # Test connection
     device_info = await self._api.get_device_info(input_values["address"])
-    
+
     if not device_info:
         return SetupError(error_type=IntegrationSetupError.CONNECTION_REFUSED)
-    
+
     # Store config for multi-screen flow
     self._pending_device_config = MyDeviceConfig(
         identifier=device_info["id"],
         name=input_values["name"],
         address=input_values["address"],
     )
-    
+
     # Show additional screen
     return RequestUserInput(
         {"en": "Select Options"},
-        [{"id": "option", "label": {"en": "Option"}, 
-          "field": {"text": {"value": ""}}}]
+        [{"id": "option", "label": {"en": "Option"}, "field": {"text": {"value": ""}}}],
     )
 ```
 
@@ -424,8 +420,7 @@ When the manager calls setup with `previous_version` in the `setup_data`:
 ```python
 # Manager calls setup during upgrade
 setup_request = DriverSetupRequest(
-    reconfigure=False,
-    setup_data={"previous_version": "1.2.3"}
+    reconfigure=False, setup_data={"previous_version": "1.2.3"}
 )
 ```
 
@@ -509,33 +504,37 @@ async def get_migration_data(
     self, previous_version: str, current_version: str
 ) -> MigrationData:
     """Generate entity ID mappings for migration.
-    
+
     Returns:
         MigrationData with driver IDs and entity mappings
     """
     from ucapi_framework.migration import MigrationData, EntityMigrationMapping
-    
+
     mappings: list[EntityMigrationMapping] = []
-    
+
     # Iterate through all configured devices
     for device in self.config.all():
         # Example: Old format was "media_player.{device_id}"
         # New format is "player.{device_id}"
-        mappings.append({
-            "previous_entity_id": f"media_player.{device.identifier}",
-            "new_entity_id": f"player.{device.identifier}"
-        })
-        
+        mappings.append(
+            {
+                "previous_entity_id": f"media_player.{device.identifier}",
+                "new_entity_id": f"player.{device.identifier}",
+            }
+        )
+
         # Example: Light entity rename
-        mappings.append({
-            "previous_entity_id": f"light.{device.identifier}",
-            "new_entity_id": f"light.{device.identifier}_main"
-        })
-    
+        mappings.append(
+            {
+                "previous_entity_id": f"light.{device.identifier}",
+                "new_entity_id": f"light.{device.identifier}_main",
+            }
+        )
+
     return {
         "previous_driver_id": "myintegration_v1",
         "new_driver_id": "myintegration_v2",
-        "entity_mappings": mappings
+        "entity_mappings": mappings,
     }
 ```
 
@@ -546,13 +545,13 @@ The `MigrationData` dictionary has three fields:
 ```python
 {
     "previous_driver_id": str,  # Old driver ID (without .main suffix)
-    "new_driver_id": str,       # New driver ID (without .main suffix)
-    "entity_mappings": [        # List of entity ID changes
+    "new_driver_id": str,  # New driver ID (without .main suffix)
+    "entity_mappings": [  # List of entity ID changes
         {
             "previous_entity_id": str,  # Old entity ID (without driver prefix)
-            "new_entity_id": str        # New entity ID (without driver prefix)
+            "new_entity_id": str,  # New entity ID (without driver prefix)
         }
-    ]
+    ],
 }
 ```
 
@@ -578,7 +577,7 @@ When you create the driver with a `driver_id`:
 driver = MyDriver(
     device_class=MyDevice,
     entity_classes=[MediaPlayer],
-    driver_id="mydriver"  # Enables automatic version fetching
+    driver_id="mydriver",  # Enables automatic version fetching
 )
 ```
 
@@ -598,8 +597,8 @@ Here's a complete example for migrating from v1.x to v2.x:
 from ucapi_framework import BaseSetupFlow
 from ucapi_framework.migration import MigrationData
 
+
 class MySetupFlow(BaseSetupFlow[MyDeviceConfig]):
-    
     async def is_migration_required(self, previous_version: str) -> bool:
         """Migration needed from v1.x to v2.x."""
         try:
@@ -607,40 +606,44 @@ class MySetupFlow(BaseSetupFlow[MyDeviceConfig]):
             return major_version < 2
         except (ValueError, IndexError):
             return False
-    
+
     async def get_migration_data(
         self, previous_version: str, current_version: str
     ) -> MigrationData:
         """Migrate entity IDs from v1 to v2 format."""
         from ucapi_framework.migration import EntityMigrationMapping
-        
+
         _LOG.info("Migrating from %s to %s", previous_version, current_version)
-        
+
         mappings: list[EntityMigrationMapping] = []
-        
+
         for device in self.config.all():
             # V1 used underscore separator, V2 uses dot separator
             device_id = device.identifier
-            
+
             # Map old media_player entities
-            mappings.append({
-                "previous_entity_id": f"media_player_{device_id}",
-                "new_entity_id": f"media_player.{device_id}"
-            })
-            
+            mappings.append(
+                {
+                    "previous_entity_id": f"media_player_{device_id}",
+                    "new_entity_id": f"media_player.{device_id}",
+                }
+            )
+
             # Map old light entities
             if device.has_lights:
-                mappings.append({
-                    "previous_entity_id": f"light_{device_id}",
-                    "new_entity_id": f"light.{device_id}"
-                })
-            
+                mappings.append(
+                    {
+                        "previous_entity_id": f"light_{device_id}",
+                        "new_entity_id": f"light.{device_id}",
+                    }
+                )
+
             _LOG.debug("Created %d mappings for device %s", 2, device.name)
-        
+
         return {
             "previous_driver_id": "myintegration",  # Same driver ID
-            "new_driver_id": "myintegration",       # Just entity format changed
-            "entity_mappings": mappings
+            "new_driver_id": "myintegration",  # Just entity format changed
+            "entity_mappings": mappings,
         }
 ```
 
@@ -654,18 +657,20 @@ async def get_migration_data(
 ) -> MigrationData:
     """Migrate with driver ID change."""
     mappings = []
-    
+
     for device in self.config.all():
         # Entity IDs stay the same, but driver changed
-        mappings.append({
-            "previous_entity_id": f"media_player.{device.identifier}",
-            "new_entity_id": f"media_player.{device.identifier}"  # Same!
-        })
-    
+        mappings.append(
+            {
+                "previous_entity_id": f"media_player.{device.identifier}",
+                "new_entity_id": f"media_player.{device.identifier}",  # Same!
+            }
+        )
+
     return {
         "previous_driver_id": "old_integration_name",
         "new_driver_id": "new_integration_name",
-        "entity_mappings": mappings
+        "entity_mappings": mappings,
     }
 ```
 
@@ -682,7 +687,7 @@ migration_data = await setup_flow.get_migration_data("1.0.0", "2.0.0")
 success = await migrate_entities_on_remote(
     remote_url="http://192.168.1.100",
     migration_data=migration_data,
-    pin="1234"  # or api_key="your-api-key"
+    pin="1234",  # or api_key="your-api-key"
 )
 
 if success:

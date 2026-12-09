@@ -60,13 +60,16 @@ The migration follows these steps:
 import json, os
 from typing import TypedDict
 
+
 class MyDevice(TypedDict):
     identifier: str
     name: str
     host: str
 
+
 devices: dict[str, MyDevice] = {}
 _config_path = os.path.join(os.path.dirname(__file__), "config.json")
+
 
 def _load() -> bool:
     global devices
@@ -77,9 +80,11 @@ def _load() -> bool:
         devices = {k: MyDevice(**v) for k, v in data.items()}
     return True
 
+
 def add_device(device: MyDevice) -> bool:
     devices[device["identifier"]] = device
     return _store()
+
 
 def remove_device(identifier: str) -> bool:
     if identifier in devices:
@@ -97,11 +102,13 @@ def remove_device(identifier: str) -> bool:
 from dataclasses import dataclass
 from ucapi_framework import BaseConfigManager
 
+
 @dataclass
 class MyDeviceConfig:
     identifier: str
     name: str
     host: str
+
 
 class MyConfigManager(BaseConfigManager[MyDeviceConfig]):
     pass
@@ -112,6 +119,7 @@ class MyConfigManager(BaseConfigManager[MyDeviceConfig]):
 ```python
 # Old:
 import config
+
 device = config.get_device(device_id)
 config.add_device(new_device)
 
@@ -141,7 +149,7 @@ class MyDevice:
             {
                 media_player.Attributes.STATE: data["power"],
                 media_player.Attributes.VOLUME: data["volume"],
-            }
+            },
         )
 ```
 
@@ -153,6 +161,7 @@ class MyDevice:
 # device.py - New approach
 from ucapi_framework import WebSocketDevice, DeviceEvents
 import json
+
 
 class MyDevice(WebSocketDevice):
     def __init__(self, device_config, config_manager=None):
@@ -228,6 +237,7 @@ class MyMediaPlayer(MediaPlayer):
 from ucapi import media_player
 from ucapi_framework import Entity, create_entity_id, EntityTypes
 
+
 class MyMediaPlayer(media_player.MediaPlayer, Entity):
     """Media player that subscribes to its device and manages its own state."""
 
@@ -262,11 +272,15 @@ class MyMediaPlayer(media_player.MediaPlayer, Entity):
         Change-filtering compares the incoming dict against the last-pushed state,
         so mutating self.attributes first defeats filtering entirely.
         """
-        self.update({
-            media_player.Attributes.STATE: self.map_entity_states(self._device.power),
-            media_player.Attributes.VOLUME: self._device.volume,
-            media_player.Attributes.SOURCE: self._device.source,
-        })
+        self.update(
+            {
+                media_player.Attributes.STATE: self.map_entity_states(
+                    self._device.power
+                ),
+                media_player.Attributes.VOLUME: self._device.volume,
+                media_player.Attributes.SOURCE: self._device.source,
+            }
+        )
 
     async def handle_command(self, entity, cmd_id, params):
         """Handle commands from the Remote."""
@@ -318,15 +332,23 @@ class MySetupFlow:
 from ucapi_framework import BaseSetupFlow
 from ucapi import IntegrationSetupError, RequestUserInput, SetupError
 
-class MySetupFlow(BaseSetupFlow[MyDeviceConfig]):
 
+class MySetupFlow(BaseSetupFlow[MyDeviceConfig]):
     def get_manual_entry_form(self) -> RequestUserInput:
         """Define the manual entry form fields."""
         return RequestUserInput(
             {"en": "Add Device"},
             [
-                {"id": "name", "label": {"en": "Name"}, "field": {"text": {"value": ""}}},
-                {"id": "host", "label": {"en": "IP Address"}, "field": {"text": {"value": ""}}},
+                {
+                    "id": "name",
+                    "label": {"en": "Name"},
+                    "field": {"text": {"value": ""}},
+                },
+                {
+                    "id": "host",
+                    "label": {"en": "IP Address"},
+                    "field": {"text": {"value": ""}},
+                },
             ],
         )
 
@@ -355,10 +377,12 @@ class MySetupFlow(BaseSetupFlow[MyDeviceConfig]):
 # driver.py - Old approach
 _configured_devices: dict[str, MyDevice] = {}
 
+
 @api.listens_to(ucapi.Events.CONNECT)
 async def on_r2_connect_cmd():
     for device in _configured_devices.values():
         await device.connect()
+
 
 @api.listens_to(ucapi.Events.SUBSCRIBE_ENTITIES)
 async def on_subscribe_entities(entity_ids):
@@ -374,6 +398,7 @@ async def on_subscribe_entities(entity_ids):
 
 ```python
 from ucapi_framework import BaseIntegrationDriver
+
 
 class MyDriver(BaseIntegrationDriver[MyDevice, MyDeviceConfig]):
     def __init__(self):
@@ -411,10 +436,14 @@ Version 1.9 introduced the **coordinator pattern** — a fundamental shift in ho
 
 ```python
 # Device emits entity ID + attribute dict
-device.events.emit(DeviceEvents.UPDATE, entity_id, {
-    media_player.Attributes.STATE: media_player.States.PLAYING,
-    media_player.Attributes.VOLUME: 50,
-})
+device.events.emit(
+    DeviceEvents.UPDATE,
+    entity_id,
+    {
+        media_player.Attributes.STATE: media_player.States.PLAYING,
+        media_player.Attributes.VOLUME: 50,
+    },
+)
 # Driver routes this to the right entity automatically
 ```
 
@@ -428,6 +457,7 @@ class MyDevice(WebSocketDevice):
         self.volume = msg["volume"]
         self.push_update()  # No args, no entity awareness
 
+
 # Entity subscribes and translates
 class MyMediaPlayer(media_player.MediaPlayer, Entity):
     def __init__(self, cfg, device):
@@ -435,10 +465,14 @@ class MyMediaPlayer(media_player.MediaPlayer, Entity):
         self.subscribe_to_device(device)  # Wire to device
 
     async def sync_state(self) -> None:
-        self.update({
-            media_player.Attributes.STATE: self.map_entity_states(self._device.state),
-            media_player.Attributes.VOLUME: self._device.volume,
-        })
+        self.update(
+            {
+                media_player.Attributes.STATE: self.map_entity_states(
+                    self._device.state
+                ),
+                media_player.Attributes.VOLUME: self._device.volume,
+            }
+        )
 ```
 
 ### Change 2: Always Pass a Fresh Dict to `update()`
@@ -461,10 +495,12 @@ async def sync_state(self):
 ```python
 async def sync_state(self):
     # GOOD: new dict each call — framework diffs against last-pushed state correctly
-    self.update({
-        media_player.Attributes.STATE: media_player.States.PLAYING,
-        media_player.Attributes.VOLUME: self._device.volume,
-    })
+    self.update(
+        {
+            media_player.Attributes.STATE: media_player.States.PLAYING,
+            media_player.Attributes.VOLUME: self._device.volume,
+        }
+    )
 
     # Or with a typed dataclass (None values are automatically filtered):
     # from ucapi_framework.helpers import MediaPlayerAttributes
@@ -532,7 +568,13 @@ class MySetupFlow(BaseSetupFlow[MyDeviceConfig]):
     async def get_pre_discovery_screen(self):
         return RequestUserInput(
             {"en": "API Configuration"},
-            [{"id": "api_key", "label": {"en": "API Key"}, "field": {"text": {"value": ""}}}],
+            [
+                {
+                    "id": "api_key",
+                    "label": {"en": "API Key"},
+                    "field": {"text": {"value": ""}},
+                }
+            ],
         )
 
     async def discover_devices(self):
@@ -558,8 +600,15 @@ async def query_device(self, input_values):
     )
     return RequestUserInput(
         {"en": "Select Zone"},
-        [{"id": "zone", "label": {"en": "Zone"}, "field": {"dropdown": {"items": device.zones}}}],
+        [
+            {
+                "id": "zone",
+                "label": {"en": "Zone"},
+                "field": {"dropdown": {"items": device.zones}},
+            }
+        ],
     )
+
 
 async def handle_additional_configuration_response(self, msg):
     self._pending_device_config.zone = msg.input_values["zone"]
@@ -579,9 +628,13 @@ from myintegration.config import MyDeviceConfig
 from myintegration.device import MyDevice
 from myintegration.media_player import MyMediaPlayer
 
+
 @pytest.fixture
 def device_config():
-    return MyDeviceConfig(identifier="test123", name="Test Device", host="192.168.1.100")
+    return MyDeviceConfig(
+        identifier="test123", name="Test Device", host="192.168.1.100"
+    )
+
 
 async def test_sync_state_maps_device_state(device_config):
     """Entity reads from device and pushes fresh dict to Remote."""

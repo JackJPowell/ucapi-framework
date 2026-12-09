@@ -44,7 +44,7 @@ dashboard.update(WebViewAttributes(STATE=webview.States.ON))
 Use a factory in `entity_classes` to construct a web view for each device:
 
 ```python
-entity_classes=[
+entity_classes = [
     lambda cfg, dev: WebViewEntity(
         f"webview.{cfg.identifier}.dashboard",
         "Dashboard",
@@ -107,8 +107,7 @@ bass = NumberEntity(
     features=[],
     attributes={number.Attributes.VALUE: 0},
     device_class=number.DeviceClasses.AUDIO_LEVEL,
-    options={number.Options.MIN: -10, number.Options.MAX: 10,
-             number.Options.STEP: 0.5},
+    options={number.Options.MIN: -10, number.Options.MAX: 10, number.Options.STEP: 0.5},
 )
 # After the framework registers the entity and assigns its API:
 bass.set_value(2.5, update=True)
@@ -134,16 +133,17 @@ Full-featured MediaPlayer with state management for all media player attributes.
 ```python
 from ucapi_framework.entities import MediaPlayerEntity
 
+
 class MyMediaPlayer(MediaPlayerEntity):
     def __init__(self, device_config, device):
         super().__init__(
             f"media_player.{device_config.id}",
             device_config.name,
             features=[...],
-            attributes={...}
+            attributes={...},
         )
         self._device = device
-    
+
     async def handle_command(self, entity_id, cmd_id, params):
         if cmd_id == media_player.Commands.ON:
             await self._device.turn_on()

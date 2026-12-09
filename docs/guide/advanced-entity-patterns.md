@@ -22,6 +22,7 @@ The framework automatically provides the `api` instance to entities - no manual 
 from ucapi import MediaPlayer, media_player
 from ucapi_framework.entity import Entity
 
+
 class MyMediaPlayer(MediaPlayer, Entity):
     def __init__(self, device_config, device):
         # Initialize the ucapi entity
@@ -30,11 +31,11 @@ class MyMediaPlayer(MediaPlayer, Entity):
             entity_id,
             device.name,
             features=[media_player.Features.ON_OFF, media_player.Features.VOLUME],
-            attributes={media_player.Attributes.STATE: media_player.States.UNKNOWN}
+            attributes={media_player.Attributes.STATE: media_player.States.UNKNOWN},
         )
         # That's it! Framework sets self._api automatically
         # No need to call Entity.__init__()
-    
+
     def map_entity_states(self, device_state):
         """Custom state mapping for this specific entity."""
         if device_state == "STREAM":
@@ -102,44 +103,44 @@ from dataclasses import dataclass
 from ucapi import media_player, MediaPlayer
 from ucapi_framework import Entity
 
+
 @dataclass
 class MediaPlayerAttributes:
     STATE: media_player.States = media_player.States.UNKNOWN
     VOLUME: int = 0
     MUTED: bool = False
 
+
 class MyMediaPlayer(MediaPlayer, Entity):
     def __init__(self, device_config, device):
         # Initialize ucapi entity
         entity_id = create_entity_id(device.id, "media_player")
-        super().__init__(
-            entity_id, device.name, features, attributes
-        )
+        super().__init__(entity_id, device.name, features, attributes)
         self._device = device
-        
+
         # Create attributes dataclass
         self.attrs = MediaPlayerAttributes()
-    
+
     def sync_from_device(self):
         """Map device state to entity attributes."""
         self.attrs.STATE = self.map_entity_states(self._device.state)
         self.attrs.VOLUME = self._device.volume
         self.attrs.MUTED = self._device.is_muted
-    
+
     async def handle_command(self, entity_id, cmd_id, params):
         """Handle commands and update state."""
         if cmd_id == media_player.Commands.ON:
             await self._device.turn_on()
-            
+
             # Sync state from device
             self.sync_from_device()
-            
+
             # Push to API - automatically filters unchanged attributes!
             self.update_from_dataclass(self.attrs)
-        
+
         elif cmd_id == media_player.Commands.VOLUME:
-            await self._device.set_volume(params['volume'])
-            self.attrs.VOLUME = params['volume']
+            await self._device.set_volume(params["volume"])
+            self.attrs.VOLUME = params["volume"]
             self.update_from_dataclass(self.attrs)
 ```
 
@@ -157,7 +158,7 @@ Use `filter_changed_attributes()` to check what would change before updating:
 ```python
 update = {
     media_player.Attributes.STATE: media_player.States.PLAYING,
-    media_player.Attributes.VOLUME: 50
+    media_player.Attributes.VOLUME: 50,
 }
 
 # Get only the changed attributes
@@ -178,10 +179,7 @@ The framework supports two patterns for updating entity state:
 self.events.emit(
     DeviceEvents.UPDATE,
     entity_id,
-    {
-        media_player.Attributes.STATE: "PLAYING",
-        media_player.Attributes.VOLUME: 50
-    }
+    {media_player.Attributes.STATE: "PLAYING", media_player.Attributes.VOLUME: 50},
 )
 
 # Framework automatically:
@@ -232,9 +230,9 @@ driver = BaseIntegrationDriver(
         lambda cfg, dev: [  # Factory returning list
             MySensor(cfg, dev, "temperature"),
             MySensor(cfg, dev, "humidity"),
-            MySensor(cfg, dev, "battery")
-        ]
-    ]
+            MySensor(cfg, dev, "battery"),
+        ],
+    ],
 )
 ```
 
@@ -260,7 +258,7 @@ This pattern is useful when you have a fixed set of entities to create:
 SENSOR_TYPES = [
     {"id": "temp", "name": "Temperature", "unit": "°C"},
     {"id": "humidity", "name": "Humidity", "unit": "%"},
-    {"id": "battery", "name": "Battery", "unit": "%"}
+    {"id": "battery", "name": "Battery", "unit": "%"},
 ]
 
 # In main function - no custom driver class needed
@@ -269,18 +267,16 @@ driver = BaseIntegrationDriver(
     entity_classes=[
         MyMediaPlayer,
         lambda cfg, dev: [
-            MySensor(cfg, dev, sensor_config)
-            for sensor_config in SENSOR_TYPES
-        ]
-    ]
+            MySensor(cfg, dev, sensor_config) for sensor_config in SENSOR_TYPES
+        ],
+    ],
 )
+
 
 class MySensor(sensor.Sensor, Entity):
     def __init__(self, device_config, device, sensor_config):
         entity_id = create_entity_id(
-            EntityTypes.SENSOR,
-            device_config.id,
-            sensor_config["id"]
+            EntityTypes.SENSOR, device_config.id, sensor_config["id"]
         )
         super().__init__(
             entity_id,
@@ -288,8 +284,8 @@ class MySensor(sensor.Sensor, Entity):
             features=[],
             attributes={
                 sensor.Attributes.STATE: sensor.States.UNAVAILABLE,
-                sensor.Attributes.UNIT: sensor_config["unit"]
-            }
+                sensor.Attributes.UNIT: sensor_config["unit"],
+            },
         )
         self.sensor_type = sensor_config["id"]
 ```
@@ -306,17 +302,11 @@ driver = BaseIntegrationDriver(
     device_class=LutronHub,
     entity_classes=[
         # Lights discovered from hub
-        lambda cfg, dev: [
-            LutronLight(cfg, dev, light)
-            for light in dev.lights
-        ],
+        lambda cfg, dev: [LutronLight(cfg, dev, light) for light in dev.lights],
         # Scenes discovered from hub
-        lambda cfg, dev: [
-            LutronScene(cfg, dev, scene)
-            for scene in dev.scenes
-        ]
+        lambda cfg, dev: [LutronScene(cfg, dev, scene) for scene in dev.scenes],
     ],
-    require_connection_before_registry=True  # Connect before creating entities
+    require_connection_before_registry=True,  # Connect before creating entities
 )
 ```
 
@@ -327,32 +317,32 @@ The device populates entity data during connection:
 ```python
 from ucapi_framework import BaseDeviceInterface, DeviceEvents
 
+
 class LutronHub(BaseDeviceInterface):
     def __init__(self, device_config, loop=None, config_manager=None):
         super().__init__(device_config, loop, config_manager)
         self.lights = []
         self.scenes = []
-    
+
     async def connect(self) -> bool:
         """Connect to hub and discover entities."""
         try:
             # Connect to the hub
             await self._client.connect()
-            
+
             # Query available lights
             lights_data = await self._client.get_lights()
             self.lights = [
                 LightInfo(id=light["id"], name=light["name"], zone=light["zone"])
                 for light in lights_data
             ]
-            
+
             # Query available scenes
             scenes_data = await self._client.get_scenes()
             self.scenes = [
-                SceneInfo(id=scene["id"], name=scene["name"])
-                for scene in scenes_data
+                SceneInfo(id=scene["id"], name=scene["name"]) for scene in scenes_data
             ]
-            
+
             self.events.emit(DeviceEvents.CONNECTED, self.device_config.id)
             return True
         except Exception as e:
@@ -369,24 +359,20 @@ class LutronLight(Light, Entity):
     def __init__(self, device_config, device, light_info):
         self.light_info = light_info
         self.hub = device
-        
-        entity_id = create_entity_id(
-            EntityTypes.LIGHT,
-            device_config.id,
-            light_info.id
-        )
-        
+
+        entity_id = create_entity_id(EntityTypes.LIGHT, device_config.id, light_info.id)
+
         super().__init__(
             entity_id,
             light_info.name,
             features=[light.Features.ON_OFF, light.Features.DIM],
             attributes={
                 light.Attributes.STATE: light.States.UNKNOWN,
-                light.Attributes.BRIGHTNESS: 0
+                light.Attributes.BRIGHTNESS: 0,
             },
-            cmd_handler=self.handle_command
+            cmd_handler=self.handle_command,
         )
-    
+
     async def handle_command(self, entity_id, cmd_id, params):
         """Handle light commands."""
         if cmd_id == light.Commands.ON:
@@ -434,29 +420,30 @@ You can conditionally create entities based on device capabilities:
 # In main function
 driver = BaseIntegrationDriver(
     device_class=MyDevice,
-    entity_classes=[
-        lambda cfg, dev: create_conditional_entities(cfg, dev)
-    ]
+    entity_classes=[lambda cfg, dev: create_conditional_entities(cfg, dev)],
 )
+
 
 def create_conditional_entities(device_config, device):
     """Create entities based on device capabilities."""
     entities = []
-    
+
     # Always create media player
     entities.append(MyMediaPlayer(device_config, device))
-    
+
     # Only create remote if supported
     if device.supports_remote:
         entities.append(MyRemote(device_config, device))
-    
+
     # Create sensors only for certain models
     if device.model in ["Premium", "Pro"]:
-        entities.extend([
-            MySensor(device_config, device, "temperature"),
-            MySensor(device_config, device, "power")
-        ])
-    
+        entities.extend(
+            [
+                MySensor(device_config, device, "temperature"),
+                MySensor(device_config, device, "power"),
+            ]
+        )
+
     return entities
 ```
 
@@ -483,11 +470,9 @@ driver = BaseIntegrationDriver(
     device_class=MyDevice,
     entity_classes=[
         lambda cfg, dev: [
-            MyMediaPlayer(cfg, dev, zone)
-            for zone in cfg.zones
-            if zone.enabled
+            MyMediaPlayer(cfg, dev, zone) for zone in cfg.zones if zone.enabled
         ]
-    ]
+    ],
 )
 ```
 
@@ -508,11 +493,8 @@ For most cases, use the factory function pattern in the driver constructor.
 ✅ **Do**: Use factory functions for lists of similar entities
 
 ```python
-entity_classes=[
-    lambda cfg, dev: [
-        MySensor(cfg, dev, sensor_type)
-        for sensor_type in SENSOR_TYPES
-    ]
+entity_classes = [
+    lambda cfg, dev: [MySensor(cfg, dev, sensor_type) for sensor_type in SENSOR_TYPES]
 ]
 ```
 
@@ -535,8 +517,9 @@ lambda cfg, dev: [MySensor(cfg, dev, t) for t in SENSOR_TYPES]
 
 ```python
 lambda cfg, dev: [
-    MySensor(cfg, dev, t) if some_complex_condition(cfg, dev, t) 
-    else MyOtherSensor(cfg, dev, t) 
+    MySensor(cfg, dev, t)
+    if some_complex_condition(cfg, dev, t)
+    else MyOtherSensor(cfg, dev, t)
     for t in SENSOR_TYPES
 ]
 ```
@@ -553,8 +536,9 @@ def create_sensors(cfg, dev):
             sensors.append(MyOtherSensor(cfg, dev, t))
     return sensors
 
+
 # In driver:
-entity_classes=[create_sensors]
+entity_classes = [create_sensors]
 ```
 
 ### 3. Inherit from Entity When Needed
