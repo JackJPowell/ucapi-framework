@@ -30,6 +30,10 @@ push_update()  →    sync_state()  →         update_attributes()
 
 The driver wires the device and entities together at subscription time. You don't need to manage this manually.
 
+Framework entity commands can optionally wait for startup and execute in device
+order. Enable this with `command_buffering=True`; see
+[Command Buffering](command-buffering.md) for limits, lifecycle behavior, and coverage.
+
 ## Runtime Entity Definitions
 
 Remote standby and disconnect commands pause subscription processing and cancel

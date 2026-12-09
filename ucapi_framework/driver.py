@@ -36,6 +36,13 @@ from ucapi import (
 
 from ucapi_framework.config import BaseConfigManager
 from .device import BaseDeviceInterface, DeviceEvents
+from .commands import (
+    CommandBufferPolicy,
+    CommandContext,
+    CommandDispatcher,
+    CommandDispatchMixin,
+    CommandHandler,
+)
 from .entity import (
     Entity as FrameworkEntity,
     map_state_to_media_player,
@@ -147,6 +154,8 @@ class BaseIntegrationDriver(Generic[DeviceT, ConfigT]):
         require_connection_before_registry: bool = False,
         loop: asyncio.AbstractEventLoop | None = None,
         driver_id: str | None = None,
+        *,
+        command_buffering: bool | CommandBufferPolicy = False,
     ):
         """
         Initialize the integration driver.
@@ -161,12 +170,33 @@ class BaseIntegrationDriver(Generic[DeviceT, ConfigT]):
         :param loop: The asyncio event loop (optional, defaults to asyncio.get_running_loop())
         :param driver_id: Optional driver/integration ID. Used for entity ID migration to automatically
                          fetch the current version from the Remote, eliminating manual entry during upgrades.
+        :param command_buffering: Opt-in per-device command ordering and startup
+                                  waiting for framework entities. True uses the
+                                  default CommandBufferPolicy; False preserves
+                                  direct handler dispatch.
         """
         self._loop = loop if loop is not None else asyncio.get_event_loop()
         self.api = uc.IntegrationAPI(self._loop)
         self._device_class = device_class
         self._require_connection_before_registry = require_connection_before_registry
         self.driver_id = driver_id
+        if not isinstance(command_buffering, (bool, CommandBufferPolicy)):
+            raise TypeError(
+                "command_buffering must be a boolean or CommandBufferPolicy"
+            )
+        self._command_dispatcher = (
+            CommandDispatcher(
+                command_buffering
+                if isinstance(command_buffering, CommandBufferPolicy)
+                else CommandBufferPolicy(),
+                self._prepare_command,
+            )
+            if command_buffering is not False
+            else None
+        )
+        self._command_entities: dict[str, Entity] = {}
+        self._command_entity_devices: dict[str, DeviceT] = {}
+        self._command_connecting: dict[str, DeviceT] = {}
 
         # Allow passing a single entity class or a list
         if isinstance(entity_classes, type):
@@ -337,6 +367,8 @@ class BaseIntegrationDriver(Generic[DeviceT, ConfigT]):
 
     def _on_subscription_client_disconnected(self, websocket: Any = None) -> None:
         """Discard pending intent belonging to a closed client session."""
+        if self._command_dispatcher is not None:
+            self._command_dispatcher.cancel_client(websocket)
         for entity_id, clients in list(self._entity_subscriptions.items()):
             clients.discard(websocket)
             if not clients:
@@ -433,6 +465,9 @@ class BaseIntegrationDriver(Generic[DeviceT, ConfigT]):
     async def _suspend_subscriptions(self) -> None:
         """Stop active work while retaining intent for wake/reconnect."""
         self._subscriptions_suspended = True
+        if self._command_dispatcher is not None:
+            self._command_dispatcher.cancel_pending()
+            self._command_connecting.clear()
         tasks = set(self._subscription_work_tasks)
         tasks.update(self._subscription_refresh_tasks.values())
         tasks.discard(asyncio.current_task())
@@ -1114,9 +1149,163 @@ class BaseIntegrationDriver(Generic[DeviceT, ConfigT]):
         device.events.on(DeviceEvents.DISCONNECTED, self.on_device_disconnected)
         device.events.on(DeviceEvents.ERROR, self.on_device_connection_error)
         device.events.on(DeviceEvents.UPDATE, self.on_device_update)
+        if self._command_dispatcher is not None:
+
+            def connecting(*_args: Any) -> None:
+                self._command_connecting[device.identifier] = device
+
+            def finished(*_args: Any) -> None:
+                if self._command_connecting.get(device.identifier) is device:
+                    self._command_connecting.pop(device.identifier)
+
+            device.events.on(DeviceEvents.CONNECTING, connecting)
+            device.events.on(DeviceEvents.CONNECTED, finished)
+            device.events.on(DeviceEvents.DISCONNECTED, finished)
+            device.events.on(DeviceEvents.ERROR, finished)
+
+    def resolve_command_device(self, entity: Entity) -> DeviceT | None:
+        """Resolve command ownership; override for nonstandard or aggregate entities.
+
+        Factory-created entities retain their registered device association.
+        Dynamic entities use device_from_entity_id(). Unbound entities bypass
+        buffering, allowing integration-wide actions to retain their semantics.
+        """
+        associated = self._command_entity_devices.get(entity.id)
+        if (
+            associated is not None
+            and self._device_instances.get(associated.identifier) is associated
+        ):
+            return associated
+        try:
+            device_id = self.device_from_entity_id(entity.id)
+        except ValueError:
+            return None
+        return self._device_instances.get(device_id) if device_id is not None else None
+
+    async def dispatch_command(
+        self,
+        entity: Entity,
+        cmd_id: str,
+        params: dict[str, Any] | None,
+        *,
+        websocket: Any,
+        call_next: CommandHandler,
+    ) -> ucapi.StatusCodes:
+        """Admit an entity command; usable by a future ucapi middleware adapter.
+
+        The command deadline covers admission and readiness only. Once invoked,
+        the existing handler owns execution, its response and transport timing.
+        """
+        now = asyncio.get_running_loop().time()
+        dispatcher = self._command_dispatcher
+        device = (
+            self.resolve_command_device(entity)
+            if dispatcher is not None
+            and self.should_buffer_command(entity, cmd_id, params)
+            else None
+        )
+        context = CommandContext(
+            entity_id=entity.id,
+            cmd_id=cmd_id,
+            params=params,
+            websocket=websocket,
+            device=device,
+            received_at=now,
+            deadline=now + dispatcher.policy.wait_timeout
+            if dispatcher is not None
+            else now,
+        )
+        if dispatcher is None or device is None:
+            return await call_next(context)
+        if self._subscriptions_suspended:
+            return ucapi.StatusCodes.SERVICE_UNAVAILABLE
+        return await dispatcher.dispatch(context, call_next)
+
+    def should_buffer_command(
+        self, entity: Entity, cmd_id: str, params: dict[str, Any] | None
+    ) -> bool:
+        """Override to bypass ordering/readiness for an integration-specific action.
+
+        For example, a wake action may need to execute before a transport exists.
+        Bypassed commands run immediately and can overtake buffered commands.
+        Voice sessions and commandless entities are excluded by default, including
+        when a future middleware adapter calls dispatch_command() directly.
+        """
+        return entity.entity_type not in {
+            EntityTypes.VOICE_ASSISTANT,
+            EntityTypes.WEBVIEW,
+            EntityTypes.SENSOR,
+        }
+
+    async def _prepare_command(self, context: CommandContext) -> bool:
+        """Wait for complete startup without cancelling a shared connection."""
+        if context.device is None:
+            return False
+        device = cast(DeviceT, context.device)
+        changed = asyncio.Event()
+
+        def signal(*_args: Any) -> None:
+            changed.set()
+
+        events = (DeviceEvents.CONNECTED, DeviceEvents.DISCONNECTED, DeviceEvents.ERROR)
+        for event in events:
+            device.events.on(event, signal)
+        try:
+
+            def valid() -> bool:
+                return (
+                    not self._subscriptions_suspended
+                    and self._device_instances.get(device.identifier) is device
+                    and self.api.available_entities.contains(context.entity_id)
+                )
+
+            if not valid():
+                return False
+            pending = self._device_connection_tasks.get(device.identifier)
+            if pending is not None and pending[0] is device:
+                if not await asyncio.shield(pending[1]):
+                    return False
+            elif (
+                not device.is_connected
+                and self._command_connecting.get(device.identifier) is not device
+                and self._command_dispatcher is not None
+                and self._command_dispatcher.policy.connect_on_command
+            ):
+                # Track startup separately from the request. A timed-out command
+                # must not cancel a connection needed by other commands/clients.
+                task = self._start_subscription_work(self._connect_device(device))
+                if not await asyncio.shield(task):
+                    return False
+
+            while valid():
+                if device.is_connected:
+                    return True
+                if self._command_connecting.get(device.identifier) is not device:
+                    return False
+                changed.clear()
+                await changed.wait()
+            return False
+        finally:
+            for event in events:
+                # Device removal may have already removed all listeners.
+                if signal in device.events.listeners(event):
+                    device.events.remove_listener(event, signal)
 
     def _register_entity(self, entity: Entity, *, notify: bool) -> None:
         """Register a definition while retaining the configured entity's live state."""
+        if self._command_dispatcher is None and isinstance(
+            entity, CommandDispatchMixin
+        ):
+            entity._command_driver = None
+        if self._command_dispatcher is not None:
+            previous = self._command_entities.get(entity.id)
+            if previous is not None and previous is not entity:
+                self._command_dispatcher.cancel_entity(entity.id)
+                if isinstance(previous, CommandDispatchMixin):
+                    previous._command_driver = None
+            self._command_entities[entity.id] = entity
+            if isinstance(entity, CommandDispatchMixin):
+                entity._command_driver = self
         if isinstance(entity, FrameworkEntity):
             entity._api = self.api  # type: ignore[misc]
 
@@ -1445,6 +1634,8 @@ class BaseIntegrationDriver(Generic[DeviceT, ConfigT]):
         for entity in entities:
             # No clients are connected during startup. Later registration (e.g.
             # hub discovery or reconnect) must publish new and changed definitions.
+            if self._command_dispatcher is not None:
+                self._command_entity_devices[entity.id] = device
             self._register_entity(entity, notify=bool(self.api.client_count))
 
     async def async_register_available_entities(
@@ -2504,6 +2695,9 @@ class BaseIntegrationDriver(Generic[DeviceT, ConfigT]):
         if device_id in self._device_instances:
             _LOG.info("Removing device %s", device_id)
             device = self._device_instances.pop(device_id)
+            if self._command_dispatcher is not None:
+                self._command_dispatcher.cancel_device(device)
+                self._command_connecting.pop(device_id, None)
             device.events.remove_all_listeners()
             self._loop.create_task(device.disconnect())
 
@@ -2520,6 +2714,12 @@ class BaseIntegrationDriver(Generic[DeviceT, ConfigT]):
         ``set_unavailable()`` for a temporary outage of an entity still offered
         by the integration. Set ``notify=False`` for silent local cleanup.
         """
+        if self._command_dispatcher is not None:
+            self._command_dispatcher.cancel_entity(entity_id)
+            entity = self._command_entities.pop(entity_id, None)
+            if isinstance(entity, CommandDispatchMixin):
+                entity._command_driver = None
+            self._command_entity_devices.pop(entity_id, None)
         self._forget_entity_subscription(entity_id)
         self.api.available_entities.remove(entity_id, notify=notify)
         self.api.configured_entities.remove(entity_id)
@@ -2527,6 +2727,9 @@ class BaseIntegrationDriver(Generic[DeviceT, ConfigT]):
     def clear_devices(self) -> None:
         """Remove all configured devices."""
         _LOG.info("Clearing all configured devices")
+        if self._command_dispatcher is not None:
+            self._command_dispatcher.cancel_pending()
+            self._command_connecting.clear()
         for entity_id in list(self._entity_subscriptions):
             self._forget_entity_subscription(entity_id)
         for device in self._device_instances.values():
@@ -2538,6 +2741,11 @@ class BaseIntegrationDriver(Generic[DeviceT, ConfigT]):
             self.remove_entity(entity_id)
         self.api.configured_entities.clear()
         self.api.available_entities.clear()
+        for entity in self._command_entities.values():
+            if isinstance(entity, CommandDispatchMixin):
+                entity._command_driver = None
+        self._command_entities.clear()
+        self._command_entity_devices.clear()
 
     # ========================================================================
     # Configuration Change Callbacks (can be overridden)

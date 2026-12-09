@@ -10,10 +10,11 @@ using property getters and setter methods.
 
 from typing import Any
 from ucapi import media_player
+from ucapi_framework.commands import CommandDispatchMixin
 from ucapi_framework.entity import Entity
 
 
-class MediaPlayerEntity(media_player.MediaPlayer, Entity):
+class MediaPlayerEntity(CommandDispatchMixin, media_player.MediaPlayer, Entity):
     """
     MediaPlayer entity with built-in state management.
 

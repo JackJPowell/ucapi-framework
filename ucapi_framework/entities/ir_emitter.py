@@ -10,10 +10,11 @@ using property getters and setter methods.
 
 from typing import Any
 from ucapi import ir_emitter
+from ucapi_framework.commands import CommandDispatchMixin
 from ucapi_framework.entity import Entity
 
 
-class IREmitterEntity(ir_emitter.IREmitter, Entity):
+class IREmitterEntity(CommandDispatchMixin, ir_emitter.IREmitter, Entity):
     """
     IR Emitter entity with built-in state management.
 

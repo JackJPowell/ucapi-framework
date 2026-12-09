@@ -10,10 +10,11 @@ using property getters and setter methods.
 
 from typing import Any
 from ucapi import select
+from ucapi_framework.commands import CommandDispatchMixin
 from ucapi_framework.entity import Entity
 
 
-class SelectEntity(select.Select, Entity):
+class SelectEntity(CommandDispatchMixin, select.Select, Entity):
     """
     Select entity with built-in state management.
 
