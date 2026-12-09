@@ -214,4 +214,4 @@ def test_upstream_url_validation(options):
 
 def test_upstream_options_type_validation():
     with pytest.raises(TypeError, match="options must be dict"):
-        WebViewEntity("webview.test", "Test", options=None)
+        WebViewEntity("webview.test", "Test", options=None)  # ty: ignore[invalid-argument-type]

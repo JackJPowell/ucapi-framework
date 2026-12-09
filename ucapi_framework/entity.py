@@ -169,9 +169,10 @@ class Entity(ABC):
         entity_id = getattr(self, "_entity_id", None)
         if entity_id is None:
             # Access the id from the ucapi.Entity parent class
-            if hasattr(self, "id"):
-                self._entity_id = self.id  # type: ignore[assignment]
-                return self._entity_id  # type: ignore[return-value]
+            parent_id = getattr(self, "id", None)
+            if isinstance(parent_id, str):
+                self._entity_id = parent_id
+                return parent_id
             else:
                 raise RuntimeError(
                     "Entity ID not available. Ensure entity is properly initialized."
@@ -282,7 +283,7 @@ class Entity(ABC):
 
         if attributes_enum:
             # Convert string keys to enum objects
-            attrs = {}
+            attrs: dict[str, Any] = {}
             for key, value in attrs_dict.items():
                 try:
                     # Look up the enum member by name

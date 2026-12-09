@@ -28,6 +28,7 @@ class TestDiscoveredDevice:
         assert device.identifier == "device-123"
         assert device.name == "Test Device"
         assert device.address == "192.168.1.100"
+        assert device.extra_data is not None
         assert device.extra_data["model"] == "TestModel"
 
     def test_discovered_device_repr(self):

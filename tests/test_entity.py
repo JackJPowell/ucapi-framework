@@ -1,5 +1,6 @@
 """Tests for Entity ABC."""
 
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -132,7 +133,7 @@ class TestEntityABC:
         mock_api.configured_entities.get.return_value = mock_configured_entity
 
         # Test filtering - only changed values should be returned
-        update = {
+        update: dict[str, Any] = {
             media_player.Attributes.STATE: media_player.States.PLAYING,  # Changed
             media_player.Attributes.VOLUME: 50,  # Unchanged
             media_player.Attributes.MUTED: False,  # New attribute
@@ -152,7 +153,7 @@ class TestEntityABC:
         # Mock the API to return None for configured entity
         mock_api.configured_entities.get.return_value = None
 
-        update = {
+        update: dict[str, Any] = {
             media_player.Attributes.STATE: media_player.States.PLAYING,
             media_player.Attributes.VOLUME: 75,
         }
@@ -174,7 +175,7 @@ class TestEntityABC:
         mock_api.configured_entities.get.return_value = mock_configured_entity
 
         # Update with mixed changed/unchanged attributes
-        update = {
+        update: dict[str, Any] = {
             media_player.Attributes.STATE: media_player.States.PLAYING,  # Changed
             media_player.Attributes.VOLUME: 50,  # New
         }
@@ -192,7 +193,7 @@ class TestEntityABC:
         entity._api = mock_api  # noqa: SLF001
 
         # Update with force=True should skip filtering
-        update = {
+        update: dict[str, Any] = {
             media_player.Attributes.STATE: media_player.States.PLAYING,
             media_player.Attributes.VOLUME: 50,
         }
@@ -493,10 +494,10 @@ class TestEntityABC:
 
         # Should raise TypeError for non-dataclass, non-dict
         with pytest.raises(TypeError, match="Expected a dataclass or dict"):
-            entity.update("invalid")  # type: ignore[arg-type]
+            entity.update("invalid")  # ty: ignore[invalid-argument-type]
 
         with pytest.raises(TypeError, match="Expected a dataclass or dict"):
-            entity.update(42)  # type: ignore[arg-type]
+            entity.update(42)  # ty: ignore[invalid-argument-type]
 
     def test_update_with_extra_dataclass_fields(self, mock_api):
         """Test update with dataclass containing fields not in ucapi Attributes enum."""
@@ -528,7 +529,7 @@ class TestEntityABC:
         # Entity not found in configured_entities
         mock_api.configured_entities.get.return_value = None
 
-        update = {
+        update: dict[str, Any] = {
             media_player.Attributes.STATE: media_player.States.PLAYING,
             media_player.Attributes.VOLUME: 50,
         }

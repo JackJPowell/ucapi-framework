@@ -822,6 +822,7 @@ class TestWebSocketDevice:
         )
 
         await device.connect()
+        assert device._ws_task is not None
         await asyncio.wait_for(device._ws_task, timeout=1)
 
         assert device.ws_closed is True
@@ -1113,6 +1114,8 @@ class ConcreteWebSocketPollingDevice:
                 super().__init__(*args, **kwargs)
                 self.poll_count = 0
                 self.messages_received = []
+                self._ws_should_fail = False
+                self._message_queue: list = []
                 self.ws_create_count = 0
                 self.ws_close_count = 0
                 self.connection_established = False
@@ -1758,6 +1761,7 @@ class TestExternalClientDevice:
 
         try:
             # The watchdog must exit rather than start another retry batch.
+            assert device._watchdog_task is not None
             await asyncio.wait_for(device._watchdog_task, timeout=1)
             await asyncio.sleep(0.2)
 
@@ -1986,6 +1990,7 @@ class TestExternalClientDevice:
         device.connect_client_should_fail = True
         await device.connect()
         try:
+            assert device._watchdog_task is not None
             await asyncio.wait_for(device._watchdog_task, timeout=1)
             await asyncio.sleep(0.1)
 
@@ -2257,6 +2262,7 @@ async def test_external_backoff_limits_each_recovery(
         for delay in [0.5, 1]:
             assert await clock.next_delay() == delay
             clock.advance()
+        assert device._watchdog_task is not None
         await device._watchdog_task
         assert device.connect_client_called == 3  # Initial attempt + two retries.
         assert device._stop_watchdog.is_set()
@@ -2428,8 +2434,8 @@ async def test_standby_cancels_pending_recovery(mock_device_config, monkeypatch,
         device.connect_client_should_fail = True
         task_name = "_watchdog_task"
 
-        def attempts():
-            return device.connect_client_called
+        def attempts(client_device=device):
+            return client_device.connect_client_called
     elif kind == "websocket":
         device = ConcreteWebSocketDevice(
             mock_device_config, reconnect_interval=0.5, ping_interval=0
@@ -2437,8 +2443,10 @@ async def test_standby_cancels_pending_recovery(mock_device_config, monkeypatch,
         device.create_websocket = AsyncMock(side_effect=ConnectionError("Offline"))
         task_name = "_ws_task"
 
+        connect_mock = device.create_websocket
+
         def attempts():
-            return device.create_websocket.call_count
+            return connect_mock.call_count
     else:
         device = ConcretePersistentConnectionDevice(
             mock_device_config, backoff_initial=0.5
@@ -2446,8 +2454,10 @@ async def test_standby_cancels_pending_recovery(mock_device_config, monkeypatch,
         device.establish_connection = AsyncMock(side_effect=ConnectionError("Offline"))
         task_name = "_reconnect_task"
 
+        connection_mock = device.establish_connection
+
         def attempts():
-            return device.establish_connection.call_count
+            return connection_mock.call_count
 
     driver = BaseIntegrationDriver(type(device), [], loop=asyncio.get_running_loop())
     driver._device_instances[device.identifier] = device

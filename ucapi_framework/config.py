@@ -506,6 +506,8 @@ class BaseConfigManager(Generic[DeviceT]):
         try:
             # Get all fields from the dataclass
             field_dict = {}
+            if not dataclasses.is_dataclass(device_class):
+                raise TypeError("device_class must be a dataclass")
             for field in dataclasses.fields(device_class):
                 field_name = field.name
                 if field_name in data:

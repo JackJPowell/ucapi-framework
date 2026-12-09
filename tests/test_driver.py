@@ -2,6 +2,7 @@
 
 import asyncio
 from dataclasses import dataclass
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 import pytest
@@ -145,6 +146,7 @@ def mock_loop():
 class MockEntityCollection:
     def __init__(self):
         self._entities = []
+        self.update_attributes = MagicMock()
 
     def add(self, entity, *, notify=False):
         self._entities.append(entity)
@@ -1106,6 +1108,7 @@ class TestBaseIntegrationDriver:
 
         # Verify attributes were updated
         updated_entity = driver.api.configured_entities.get("media_player.mp1")
+        assert updated_entity is not None
         assert (
             updated_entity.attributes[media_player.Attributes.STATE]
             == media_player.States.PLAYING
@@ -1154,6 +1157,7 @@ class TestBaseIntegrationDriver:
 
         # Verify entity was updated
         updated_mp = driver.api.configured_entities.get("media_player.multi1")
+        assert updated_mp is not None
         assert (
             updated_mp.attributes[media_player.Attributes.STATE]
             == media_player.States.ON
@@ -1172,8 +1176,7 @@ class TestBaseIntegrationDriver:
 
         # Create a device
         device_config = DeviceConfigForTests("mp2", "Media Player 2", "192.168.1.102")
-        device = DeviceForTests(device_config)
-        driver.add_configured_device(device)
+        driver.add_configured_device(device_config)
 
         # Create entity with multiple attributes
         entity = ucapi.MediaPlayer(
@@ -1195,6 +1198,7 @@ class TestBaseIntegrationDriver:
 
         # Verify only volume was updated, state unchanged
         updated_entity = driver.api.configured_entities.get("media_player.mp2")
+        assert updated_entity is not None
         assert (
             updated_entity.attributes[media_player.Attributes.STATE]
             == media_player.States.ON
@@ -1236,6 +1240,7 @@ class TestBaseIntegrationDriver:
 
         # Verify available entity was updated
         updated_entity = driver.api.available_entities.get("media_player.avail1")
+        assert updated_entity is not None
         assert (
             updated_entity.attributes[media_player.Attributes.STATE]
             == media_player.States.PLAYING
@@ -1279,6 +1284,7 @@ class TestBaseIntegrationDriver:
 
         # Verify attributes were updated
         updated_entity = driver.api.configured_entities.get("mydevice")
+        assert updated_entity is not None
         assert (
             updated_entity.attributes[media_player.Attributes.STATE]
             == media_player.States.PLAYING
@@ -1396,8 +1402,9 @@ class TestHubBasedIntegration:
         driver.api.set_device_state = AsyncMock()
 
         # Mock config manager to return device config
-        driver.config_manager = MagicMock()
-        driver.config_manager.get = MagicMock(
+        config_manager = MagicMock()
+        driver.config_manager = config_manager
+        config_manager.get = MagicMock(
             return_value=DeviceConfigForTests("dev1", "Device 1", "192.168.1.1")
         )
 
@@ -1432,8 +1439,9 @@ class TestHubBasedIntegration:
         driver.api.set_device_state = AsyncMock()
 
         # Mock config manager
-        driver.config_manager = MagicMock()
-        driver.config_manager.get = MagicMock(
+        config_manager = MagicMock()
+        driver.config_manager = config_manager
+        config_manager.get = MagicMock(
             return_value=DeviceConfigForTests("dev1", "Device 1", "192.168.1.1")
         )
 
@@ -1501,8 +1509,9 @@ class TestHubBasedIntegration:
         driver.api.set_device_state = AsyncMock()
 
         # Config returns None
-        driver.config_manager = MagicMock()
-        driver.config_manager.get = MagicMock(return_value=None)
+        config_manager = MagicMock()
+        driver.config_manager = config_manager
+        config_manager.get = MagicMock(return_value=None)
 
         entity_ids = ["media_player.dev1"]
 
@@ -2117,8 +2126,9 @@ class TestOnSubscribeEntitiesEdgeCases:
     async def test_on_subscribe_entities_no_device_config(self):
         """Test on_subscribe_entities when device config not found."""
         driver = self._create_driver()
-        driver.config_manager = MagicMock()
-        driver.config_manager.get = MagicMock(return_value=None)
+        config_manager = MagicMock()
+        driver.config_manager = config_manager
+        config_manager.get = MagicMock(return_value=None)
 
         entity_ids = ["media_player.dev1"]
 
@@ -2729,7 +2739,7 @@ class TestCreateEntities:
 
         driver = MultiZoneDriver(
             device_class=DeviceForTests,
-            entity_classes=EntityTypes.MEDIA_PLAYER,
+            entity_classes=media_player.MediaPlayer,
             loop=mock_loop,
         )
         config = MultiZoneConfig(
@@ -2787,7 +2797,7 @@ class TestCreateEntities:
 
         driver = HubDriver(
             device_class=DeviceForTests,
-            entity_classes=[EntityTypes.LIGHT, EntityTypes.COVER],
+            entity_classes=[light.Light, cover.Cover],
             loop=mock_loop,
         )
         config = DeviceConfigForTests("hub1", "Smart Hub", "192.168.1.50")
@@ -2844,7 +2854,7 @@ class TestCreateEntities:
 
         driver = ConditionalDriver(
             device_class=CapableDevice,
-            entity_classes=[EntityTypes.MEDIA_PLAYER, EntityTypes.REMOTE],
+            entity_classes=[media_player.MediaPlayer, remote.Remote],
             loop=mock_loop,
         )
 
@@ -3582,8 +3592,9 @@ class TestSubscriptionLifecycle:
             ucapi.Events.ENTITY_ATTRIBUTES_UPDATED,
             driver.api._on_entity_attributes_updated,
         )
-        driver.config_manager = MagicMock()
-        driver.config_manager.get.return_value = DeviceConfigForTests(
+        config_manager = MagicMock()
+        driver.config_manager = config_manager
+        config_manager.get.return_value = DeviceConfigForTests(
             "dev1", "Device 1", "192.168.1.1"
         )
         return driver
@@ -4178,6 +4189,8 @@ class TestSubscriptionLifecycle:
         from ucapi_framework.entity import Entity as FrameworkEntity
 
         class Player(media_player.MediaPlayer, FrameworkEntity):
+            _device: Any
+
             async def sync_state(self):
                 self.update({media_player.Attributes.VOLUME: self._device.volume})
 

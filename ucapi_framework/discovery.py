@@ -79,7 +79,7 @@ class BaseDiscovery(ABC):
     - Network scanning
     """
 
-    def __init__(self, timeout: int = 5):
+    def __init__(self, timeout: float = 5):
         """
         Initialize discovery.
 
@@ -125,7 +125,7 @@ class SSDPDiscovery(BaseDiscovery):
     def __init__(
         self,
         search_target: str = "ssdp:all",
-        timeout: int = 5,
+        timeout: float = 5,
         device_filter: Callable | None = None,
     ):
         """
@@ -210,7 +210,7 @@ class SDDPDiscovery(BaseDiscovery):
     def __init__(
         self,
         search_pattern: str = "*",
-        timeout: int = 5,
+        timeout: float = 5,
         multicast_address: str | None = None,
         multicast_port: int | None = None,
         bind_addresses: list[str] | None = None,
@@ -332,7 +332,7 @@ class MDNSDiscovery(BaseDiscovery):
     def __init__(
         self,
         service_type: str,
-        timeout: int = 5,
+        timeout: float = 5,
     ):
         """
         Initialize mDNS discovery.
@@ -432,7 +432,7 @@ class NetworkScanDiscovery(BaseDiscovery):
         self,
         ip_range: str,
         ports: list[int],
-        timeout: int = 5,
+        timeout: float = 5,
     ):
         """
         Initialize network scan discovery.

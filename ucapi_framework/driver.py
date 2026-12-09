@@ -618,9 +618,11 @@ class BaseIntegrationDriver(Generic[DeviceT, ConfigT]):
                         continue
 
                     # After successful connection, register entities from the hub (async)
-                    await self.async_register_available_entities(
-                        self.get_device_config(device_id), device
-                    )
+                    device_config = self.get_device_config(device_id)
+                    if device_config is not None:
+                        await self.async_register_available_entities(
+                            device_config, device
+                        )
                 elif (
                     device
                     and device.is_connected
@@ -632,9 +634,11 @@ class BaseIntegrationDriver(Generic[DeviceT, ConfigT]):
                 ):
                     # Inspect all requested entities for this hub, including
                     # missing siblings when the first entity already exists.
-                    await self.async_register_available_entities(
-                        self.get_device_config(device_id), device
-                    )
+                    device_config = self.get_device_config(device_id)
+                    if device_config is not None:
+                        await self.async_register_available_entities(
+                            device_config, device
+                        )
 
         # Path 2: Standard integrations - add devices for entities that aren't configured yet
         else:
@@ -908,7 +912,7 @@ class BaseIntegrationDriver(Generic[DeviceT, ConfigT]):
         # to avoid setting incorrect states
         is_connected = device.is_connected and device.state is not None
 
-        attributes = {}
+        attributes: dict[str, Any] = {}
 
         # Update the appropriate STATE attribute based on entity type
         match configured_entity.entity_type:
@@ -1234,7 +1238,7 @@ class BaseIntegrationDriver(Generic[DeviceT, ConfigT]):
             result = entities
 
         # Normalize to list
-        entity_list = [result] if isinstance(result, Entity) else result
+        entity_list = result if isinstance(result, list) else [result]
 
         added_entities = []
 
@@ -2238,15 +2242,15 @@ class BaseIntegrationDriver(Generic[DeviceT, ConfigT]):
                 result_list = result if isinstance(result, list) else [result]
                 # Set _api on entities that inherit from Entity ABC
                 for entity in result_list:
-                    if isinstance(entity, Entity):
-                        entity._api = self.api  # type: ignore[misc]
+                    if isinstance(entity, FrameworkEntity):
+                        entity._api = self.api
                 entities.extend(result_list)
             else:
                 # Entity class: instantiate it
-                entity = item(device_config, device)
+                entity = cast(Callable[[Any, Any], Entity], item)(device_config, device)
                 # Set _api if entity inherits from Entity ABC
-                if isinstance(entity, Entity):
-                    entity._api = self.api  # type: ignore[misc]
+                if isinstance(entity, FrameworkEntity):
+                    entity._api = self.api
                 entities.append(entity)
         return entities
 
@@ -2552,6 +2556,8 @@ class BaseIntegrationDriver(Generic[DeviceT, ConfigT]):
 
         :param device_config: Device configuration that was added
         """
+        if device_config is None:
+            return
         _LOG.debug("Device added: %s", self.get_device_id(device_config))
 
         if self._require_connection_before_registry:

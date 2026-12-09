@@ -1,6 +1,6 @@
 """Tests for migration utilities."""
 
-from typing import Any
+from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -386,7 +386,7 @@ class TestReplaceEntitiesInActivity:
         )
 
         assert count == 4
-        buttons = activity["options"]["button_mapping"]
+        buttons = cast(list[dict[str, Any]], activity["options"]["button_mapping"])
         assert buttons[0]["short_press"]["entity_id"] == "new.main.new1"
         assert buttons[0]["long_press"]["entity_id"] == "new.main.new2"
         assert buttons[0]["double_press"]["entity_id"] == "new.main.new3"
@@ -435,7 +435,9 @@ class TestReplaceEntitiesInActivity:
         )
 
         assert count == 3
-        pages = activity["options"]["user_interface"]["pages"]
+        pages = cast(
+            list[dict[str, Any]], activity["options"]["user_interface"]["pages"]
+        )
         assert pages[0]["items"][0]["command"] == "new.main.new1"
         assert pages[0]["items"][1]["command"]["entity_id"] == "new.main.new2"
         assert pages[1]["items"][0]["media_player_id"] == "new.main.new1"
@@ -1115,7 +1117,7 @@ class TestMigrateEntitiesOnRemote:
 
     async def test_activity_fetch_fails_individual_activity(self):
         """Test handling when fetching individual activity details fails."""
-        migration_data = {
+        migration_data: MigrationData = {
             "previous_driver_id": "olddriver",
             "new_driver_id": "newdriver",
             "entity_mappings": [
@@ -1177,7 +1179,7 @@ class TestMigrateEntitiesOnRemote:
 
     async def test_unexpected_exception_during_migration(self):
         """Test handling of unexpected exceptions during migration."""
-        migration_data = {
+        migration_data: MigrationData = {
             "previous_driver_id": "olddriver",
             "new_driver_id": "newdriver",
             "entity_mappings": [
@@ -1208,7 +1210,7 @@ class TestMigrateEntitiesOnRemote:
 
     async def test_activity_without_entity_id_in_list(self):
         """Test handling activities list with entries missing entity_id."""
-        migration_data = {
+        migration_data: MigrationData = {
             "previous_driver_id": "olddriver",
             "new_driver_id": "newdriver",
             "entity_mappings": [

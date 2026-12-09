@@ -3,6 +3,7 @@
 
 import json
 from dataclasses import dataclass
+from typing import Any, cast
 from unittest.mock import Mock
 
 import pytest
@@ -19,6 +20,11 @@ from ucapi import (
 from ucapi_framework.config import BaseConfigManager
 from ucapi_framework.discovery import BaseDiscovery, DiscoveredDevice
 from ucapi_framework.setup import BaseSetupFlow, SetupSteps
+
+
+def user_data_response(*, input_values: dict[str, Any]) -> UserDataResponse:
+    """Build real setup payloads, including checkbox and number field values."""
+    return UserDataResponse(input_values=cast(dict[str, str], input_values))
 
 
 @dataclass
@@ -266,7 +272,7 @@ class TestBaseSetupFlow:
         assert setup_flow._setup_step == SetupSteps.RESTORE_PROMPT
 
         # Skip restore
-        user_response = UserDataResponse(input_values={"restore_from_backup": False})
+        user_response = user_data_response(input_values={"restore_from_backup": False})
         result = await setup_flow.handle_driver_setup(user_response)
 
         # Should show discovered devices
@@ -290,7 +296,7 @@ class TestBaseSetupFlow:
         await setup_flow.handle_driver_setup(request)
 
         # Skip restore
-        user_response = UserDataResponse(input_values={"restore_from_backup": False})
+        user_response = user_data_response(input_values={"restore_from_backup": False})
         await setup_flow.handle_driver_setup(user_response)
 
         # Select manual entry
@@ -464,10 +470,11 @@ class TestBaseSetupFlow:
         # Should show restore prompt
         assert isinstance(result, RequestUserInput)
         assert flow._setup_step == SetupSteps.RESTORE_PROMPT
+        assert isinstance(result.title, dict)
         assert result.title.get("en") == "Restore Configuration?"
 
         # User chooses to restore
-        restore_prompt_response = UserDataResponse(
+        restore_prompt_response = user_data_response(
             input_values={"restore_from_backup": True}
         )
         result = await flow.handle_driver_setup(restore_prompt_response)
@@ -490,7 +497,7 @@ class TestBaseSetupFlow:
         assert flow._setup_step == SetupSteps.RESTORE_PROMPT
 
         # User skips restore
-        restore_prompt_response = UserDataResponse(
+        restore_prompt_response = user_data_response(
             input_values={"restore_from_backup": False}
         )
         result = await flow.handle_driver_setup(restore_prompt_response)
@@ -637,7 +644,7 @@ class TestBaseSetupFlow:
         assert flow._setup_step == SetupSteps.RESTORE_PROMPT
 
         # Skip restore
-        user_response = UserDataResponse(input_values={"restore_from_backup": False})
+        user_response = user_data_response(input_values={"restore_from_backup": False})
         result = await flow.handle_driver_setup(user_response)
 
         # Should go to manual entry
@@ -696,7 +703,9 @@ class TestSetupFlowAdvanced:
         assert flow._setup_step == SetupSteps.RESTORE_PROMPT
 
         # Skip restore
-        restore_response = UserDataResponse(input_values={"restore_from_backup": False})
+        restore_response = user_data_response(
+            input_values={"restore_from_backup": False}
+        )
         result = await flow.handle_driver_setup(restore_response)
 
         # Should show pre-discovery screen
@@ -743,7 +752,9 @@ class TestSetupFlowAdvanced:
         await flow.handle_driver_setup(request)
 
         # Skip restore
-        restore_response = UserDataResponse(input_values={"restore_from_backup": False})
+        restore_response = user_data_response(
+            input_values={"restore_from_backup": False}
+        )
         await flow.handle_driver_setup(restore_response)
 
         # Select device
@@ -878,6 +889,7 @@ class TestSetupFlowAdvanced:
 
         # Should return backup screen with data
         assert isinstance(result, RequestUserInput)
+        assert isinstance(result.title, dict)
         assert result.title.get("en") == "Configuration Backup"
 
     @pytest.mark.asyncio
@@ -897,8 +909,8 @@ class TestSetupFlowAdvanced:
                     ],
                 )
 
-            async def handle_pre_discovery_response(self, user_input):
-                self._pre_discovery_data = user_input
+            async def handle_pre_discovery_response(self, msg):
+                self._pre_discovery_data = msg.input_values
                 return None  # Continue with discovery
 
         setup_flow = PreDiscoverySetupFlow(config_manager, discovery=discovery)
@@ -909,10 +921,11 @@ class TestSetupFlowAdvanced:
 
         # Should show restore prompt first
         assert isinstance(result, RequestUserInput)
+        assert isinstance(result.title, dict)
         assert result.title.get("en") == "Restore Configuration?"
 
         # Skip restore
-        user_response = UserDataResponse(input_values={"restore_from_backup": False})
+        user_response = user_data_response(input_values={"restore_from_backup": False})
         result = await setup_flow.handle_driver_setup(user_response)
 
         # Should show pre-discovery screen
@@ -947,9 +960,8 @@ class TestSetupFlowAdvanced:
                     ],
                 )
 
-            async def handle_additional_configuration_response(
-                self, device_config, user_input
-            ):
+            async def handle_additional_configuration_response(self, msg):
+                device_config = self._pending_device_config
                 # Modify config with additional data
                 return device_config
 
@@ -1049,7 +1061,7 @@ class TestSetupFlowAdvanced:
                     ],
                 )
 
-            async def handle_pre_discovery_response(self, user_input):
+            async def handle_pre_discovery_response(self, msg):
                 raise RuntimeError("Pre-discovery error")
 
         setup_flow = ErrorPreDiscoveryFlow(config_manager, discovery=discovery)
@@ -1183,9 +1195,8 @@ class TestSetupFlowAdvanced:
                     )
                 return None
 
-            async def handle_additional_configuration_response(
-                self, device_config, user_input
-            ):
+            async def handle_additional_configuration_response(self, msg):
+                device_config = self._pending_device_config
                 return device_config
 
         setup_flow = MultiScreenFlow(config_manager, discovery=discovery)
@@ -1225,7 +1236,7 @@ class TestSetupFlowAdvanced:
                     ],
                 )
 
-            async def handle_pre_discovery_response(self, user_input):
+            async def handle_pre_discovery_response(self, msg):
                 # Return another screen to interrupt
                 return RequestUserInput(
                     title="Interrupted",
@@ -1771,6 +1782,7 @@ class TestAdditionalConfigurationReturnTypes:
 
                 # Create and return complete device config
                 self.config_returned = True
+                assert self._pending_device_config is not None
                 return DeviceConfigForTests(
                     identifier=self._pending_device_config.identifier,
                     name=f"Device Zone {zone}",
@@ -1841,6 +1853,7 @@ class TestAdditionalConfigurationReturnTypes:
 
             async def handle_additional_configuration_response(self, msg):
                 # Modify pending config and return None (Pattern 1 from docstring)
+                assert self._pending_device_config is not None
                 self._pending_device_config.port = msg.input_values["new_port"]
                 return None
 
@@ -1860,7 +1873,7 @@ class TestAdditionalConfigurationReturnTypes:
         assert isinstance(result1, RequestUserInput)
 
         # Simulate additional config response with None return
-        msg2 = UserDataResponse(input_values={"new_port": 7070})
+        msg2 = user_data_response(input_values={"new_port": 7070})
         result2 = await setup_flow._handle_additional_configuration_response(msg2)
 
         # Should complete setup

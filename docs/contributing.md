@@ -1,5 +1,21 @@
 # Contributing Tests to ucapi-framework
 
+## Default Development Tools
+
+Run `uv sync` to install the default development dependencies. Tool settings live
+in `pyproject.toml`: Ruff handles linting and formatting, ty checks the library
+and tests, and pytest runs the test suite.
+
+```bash
+uv run ruff check
+uv run ruff format --check
+uv run ty check
+uv run pytest
+```
+
+Use `uv run ruff format` to apply formatting. CI runs these checks and requires
+at least 85% test coverage.
+
 ## Quick Guide to Adding New Tests
 
 ### 1. Choose the Right Test File

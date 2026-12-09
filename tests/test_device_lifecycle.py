@@ -249,11 +249,13 @@ async def test_hybrid_normal_close_cleans_socket_and_ping(mock_device_config):
     device.receive_message = AsyncMock(return_value=None)
     try:
         await device.connect()
+        assert device._ws_task is not None
         await asyncio.wait_for(device._ws_task, 1)
         assert device._ws is None
         assert device._ping_task is None
         assert device.ws_close_count == 1
         assert not device.is_websocket_connected
+        assert device._poll_task is not None
         assert not device._poll_task.done()
     finally:
         await device.disconnect_all()
@@ -364,6 +366,7 @@ async def test_persistent_close_error_does_not_stop_recovery(mock_device_config)
         await device.connect()
         await asyncio.wait_for(reconnected.wait(), 1)
         assert device.is_connected
+        assert device._reconnect_task is not None
         assert not device._reconnect_task.done()
     finally:
         await device.disconnect()

@@ -158,6 +158,7 @@ class TestBaseConfigManager:
 
         # Device should be updated
         retrieved = manager.get("dev1")
+        assert retrieved is not None
         assert retrieved.name == "Device 1 Updated"
         assert retrieved.address == "192.168.1.2"
         assert retrieved.port == 9090
@@ -169,6 +170,7 @@ class TestBaseConfigManager:
         manager.add_or_update(device)
 
         retrieved = manager.get("dev1")
+        assert retrieved is not None
 
         assert retrieved is not None
         assert retrieved.identifier == "dev1"
@@ -189,10 +191,12 @@ class TestBaseConfigManager:
         manager.add_or_update(device)
 
         retrieved = manager.get("dev1")
+        assert retrieved is not None
         retrieved.name = "Modified"
 
         # Original should not be modified
         original = manager.get("dev1")
+        assert original is not None
         assert original.name == "Device 1"
 
     def test_contains(self, temp_config_dir):
@@ -283,6 +287,7 @@ class TestBaseConfigManager:
         assert len(list(manager2.all())) == 2
 
         dev1 = manager2.get("dev1")
+        assert dev1 is not None
         assert dev1.name == "Device 1"
         assert dev1.port == 8080
 
@@ -514,6 +519,7 @@ class TestBaseConfigManager:
         manager.update(updated)
 
         retrieved = manager.get("dev1")
+        assert retrieved is not None
         assert retrieved.name == "Updated Device"
         assert retrieved.address == "192.168.1.2"
         assert retrieved.port == 9090
@@ -628,7 +634,8 @@ class TestBaseConfigManager:
         bad_obj = BadConfig()
 
         with pytest.raises(AttributeError):
-            manager.get_device_id(bad_obj)
+            # Deliberately violate the config contract to test validation.
+            manager.get_device_id(bad_obj)  # ty: ignore[invalid-argument-type]
 
     def test_json_encoder_with_non_dataclass(self):
         """Test JSON encoder handles non-dataclass objects."""
