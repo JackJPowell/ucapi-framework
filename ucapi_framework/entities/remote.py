@@ -10,10 +10,11 @@ using property getters and setter methods.
 
 from typing import Any
 from ucapi import remote
+from ucapi_framework.commands import CommandDispatchMixin
 from ucapi_framework.entity import Entity
 
 
-class RemoteEntity(remote.Remote, Entity):
+class RemoteEntity(CommandDispatchMixin, remote.Remote, Entity):
     """
     Remote entity with built-in state management.
 

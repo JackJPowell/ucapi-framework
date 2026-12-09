@@ -10,10 +10,11 @@ using property getters and setter methods.
 
 from typing import Any
 from ucapi import climate
+from ucapi_framework.commands import CommandDispatchMixin
 from ucapi_framework.entity import Entity
 
 
-class ClimateEntity(climate.Climate, Entity):
+class ClimateEntity(CommandDispatchMixin, climate.Climate, Entity):
     """
     Climate entity with built-in state management.
 

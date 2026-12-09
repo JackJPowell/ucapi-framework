@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Opt-in `command_buffering` on integration drivers, with bounded per-device
+  command ordering, startup readiness waits, and lifecycle cancellation for
+  command-capable framework entities. Existing handlers remain unchanged.
+- Public `CommandBufferPolicy`, `CommandContext`, `CommandDispatcher`, and
+  `CommandDispatchMixin`, plus device-resolution and command-policy hooks, to
+  keep buffering independent of entity interception and future ucapi middleware.
+
 ## 1.11.0 - 2026-12-09
 
 ### Fixed

@@ -8,13 +8,14 @@ from typing import Any
 
 from ucapi import number
 
+from ucapi_framework.commands import CommandDispatchMixin
 from ucapi_framework.entity import Entity
 
 
 _UNSET = object()
 
 
-class NumberEntity(number.Number, Entity):
+class NumberEntity(CommandDispatchMixin, number.Number, Entity):
     """A numeric control using the standard ucapi Number constructor.
 
     Range, step, unit, precision, display mode and readability are static

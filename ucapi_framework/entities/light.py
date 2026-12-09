@@ -10,10 +10,11 @@ using property getters and setter methods.
 
 from typing import Any
 from ucapi import light
+from ucapi_framework.commands import CommandDispatchMixin
 from ucapi_framework.entity import Entity
 
 
-class LightEntity(light.Light, Entity):
+class LightEntity(CommandDispatchMixin, light.Light, Entity):
     """
     Light entity with built-in state management.
 

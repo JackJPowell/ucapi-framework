@@ -10,10 +10,11 @@ using property getters and setter methods.
 
 from typing import Any
 from ucapi import switch
+from ucapi_framework.commands import CommandDispatchMixin
 from ucapi_framework.entity import Entity
 
 
-class SwitchEntity(switch.Switch, Entity):
+class SwitchEntity(CommandDispatchMixin, switch.Switch, Entity):
     """
     Switch entity with built-in state management.
 

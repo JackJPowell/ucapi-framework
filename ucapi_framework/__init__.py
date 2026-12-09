@@ -22,6 +22,12 @@ from .driver import BaseIntegrationDriver, create_entity_id, EntitySource
 from .setup import BaseSetupFlow, SetupSteps
 from .config import BaseConfigManager, get_config_path
 from .entity import Entity
+from .commands import (
+    CommandBufferPolicy,
+    CommandContext,
+    CommandDispatcher,
+    CommandDispatchMixin,
+)
 from .device import (
     BaseDeviceInterface,
     StatelessHTTPDevice,
@@ -87,6 +93,10 @@ __all__ = [
     "BaseConfigManager",
     "get_config_path",
     "Entity",
+    "CommandBufferPolicy",
+    "CommandContext",
+    "CommandDispatcher",
+    "CommandDispatchMixin",
     "BaseDeviceInterface",
     "StatelessHTTPDevice",
     "PollingDevice",

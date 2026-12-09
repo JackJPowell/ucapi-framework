@@ -10,10 +10,11 @@ using property getters and setter methods.
 
 from typing import Any
 from ucapi import cover
+from ucapi_framework.commands import CommandDispatchMixin
 from ucapi_framework.entity import Entity
 
 
-class CoverEntity(cover.Cover, Entity):
+class CoverEntity(CommandDispatchMixin, cover.Cover, Entity):
     """
     Cover entity with built-in state management.
 
