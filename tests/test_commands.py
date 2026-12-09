@@ -1,12 +1,14 @@
 """Observable command ordering, admission, cancellation and handler behavior."""
 
 import asyncio
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
 from ucapi import StatusCodes
 
 from ucapi_framework import CommandBufferPolicy, CommandContext, CommandDispatcher
+from ucapi_framework.commands import CommandDispatchMixin
 from tests.test_driver import DeviceConfigForTests, DeviceForTests
 
 
@@ -390,3 +392,176 @@ async def test_cancelled_active_handler_does_not_strand_following_commands():
 async def test_context_rejects_invalid_timestamps(timestamp):
     with pytest.raises(ValueError, match="timestamps"):
         CommandContext("media_player.dev1", "on", None, None, device(), 0, timestamp)
+
+
+async def test_command_without_device_bypasses_admission():
+    """Device-independent commands retain their context and handler result."""
+    prepare = AsyncMock()
+    dispatcher = CommandDispatcher(CommandBufferPolicy(), prepare)
+    command = CommandContext("button.global", "press", {}, object(), None, 0, 0)
+    handler = AsyncMock(return_value=StatusCodes.CONFLICT)
+
+    assert await dispatcher.dispatch(command, handler) == StatusCodes.CONFLICT
+    handler.assert_awaited_once_with(command)
+    prepare.assert_not_awaited()
+    assert not dispatcher._queues
+
+
+@pytest.mark.parametrize("failure", [False, ConnectionError("not ready")])
+async def test_preparation_failure_skips_handler_and_releases_queue(failure):
+    """Failed readiness propagates its outcome and allows subsequent work."""
+    prepare = AsyncMock(side_effect=[failure, True])
+    dispatcher = CommandDispatcher(CommandBufferPolicy(max_pending=1), prepare)
+    target = device()
+    handler = AsyncMock(return_value=StatusCodes.OK)
+
+    if isinstance(failure, Exception):
+        with pytest.raises(ConnectionError, match="not ready"):
+            await dispatcher.dispatch(context(target), handler)
+    else:
+        assert (
+            await dispatcher.dispatch(context(target), handler)
+            == StatusCodes.SERVICE_UNAVAILABLE
+        )
+    handler.assert_not_awaited()
+    assert not dispatcher._queues
+    assert await dispatcher.dispatch(context(target), handler) == StatusCodes.OK
+    handler.assert_awaited_once()
+
+
+async def test_late_handler_failure_is_logged_and_next_command_executes(caplog):
+    """A send that fails after caller cancellation is consumed by the worker."""
+    started, finish = asyncio.Event(), asyncio.Event()
+
+    async def handler(_):
+        started.set()
+        await finish.wait()
+        raise ConnectionError("delivery uncertain")
+
+    dispatcher = CommandDispatcher(CommandBufferPolicy(), AsyncMock(return_value=True))
+    target = device()
+    request = asyncio.create_task(dispatcher.dispatch(context(target), handler))
+    await asyncio.wait_for(started.wait(), 1)
+    request.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await request
+    finish.set()
+
+    following = AsyncMock(return_value=StatusCodes.OK)
+    assert (
+        await asyncio.wait_for(dispatcher.dispatch(context(target), following), 1)
+        == StatusCodes.OK
+    )
+    following.assert_awaited_once()
+    assert (
+        "Command handler failed after its requester left: media_player.dev1"
+        in caplog.text
+    )
+    assert "delivery uncertain" in caplog.text
+    assert not dispatcher._queues
+
+
+async def test_worker_cancellation_releases_active_and_queued_requests():
+    """Stopping a worker resolves pending callers and releases its queue."""
+    entered = asyncio.Event()
+
+    async def prepare(_):
+        entered.set()
+        await asyncio.Future()
+
+    dispatcher = CommandDispatcher(CommandBufferPolicy(), prepare)
+    target = device()
+    handler = AsyncMock(return_value=StatusCodes.OK)
+    active = asyncio.create_task(dispatcher.dispatch(context(target), handler))
+    await asyncio.wait_for(entered.wait(), 1)
+    queued = asyncio.create_task(dispatcher.dispatch(context(target), handler))
+    # Admission happens before dispatch yields to its result future.
+    await asyncio.sleep(0)
+    queue = dispatcher._queues[id(target)]
+    assert len(queue.waiting) == 1
+    worker = queue.worker
+    assert worker is not None
+    worker.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await worker
+
+    assert await asyncio.wait_for(asyncio.gather(active, queued), 1) == [
+        StatusCodes.SERVICE_UNAVAILABLE,
+        StatusCodes.SERVICE_UNAVAILABLE,
+    ]
+    handler.assert_not_awaited()
+    assert not dispatcher._queues
+
+
+async def test_cancel_entity_preserves_other_entity_and_running_handler():
+    """Entity invalidation removes queued work without interrupting a send."""
+    started, finish = asyncio.Event(), asyncio.Event()
+
+    async def running(_):
+        started.set()
+        await finish.wait()
+        return StatusCodes.OK
+
+    dispatcher = CommandDispatcher(CommandBufferPolicy(), AsyncMock(return_value=True))
+    target = device()
+    active = asyncio.create_task(dispatcher.dispatch(context(target), running))
+    await asyncio.wait_for(started.wait(), 1)
+    removed_handler = AsyncMock()
+    removed = asyncio.create_task(dispatcher.dispatch(context(target), removed_handler))
+    now = asyncio.get_running_loop().time()
+    other = CommandContext("switch.other", "on", None, None, target, now, now + 5)
+    other_handler = AsyncMock(return_value=StatusCodes.CONFLICT)
+    retained = asyncio.create_task(dispatcher.dispatch(other, other_handler))
+    await asyncio.sleep(0)
+    try:
+        dispatcher.cancel_entity("media_player.dev1")
+        assert await asyncio.wait_for(removed, 1) == StatusCodes.SERVICE_UNAVAILABLE
+        removed_handler.assert_not_awaited()
+        assert not active.done()
+        assert not retained.done()
+    finally:
+        finish.set()
+        results = await asyncio.wait_for(asyncio.gather(active, retained), 1)
+    assert results == [StatusCodes.OK, StatusCodes.CONFLICT]
+    other_handler.assert_awaited_once()
+
+
+@pytest.mark.parametrize("bound", [False, True])
+async def test_command_mixin_forwards_arguments_and_result(bound):
+    """The mixin calls its superclass directly or through the bound driver."""
+    next_command = AsyncMock(return_value=StatusCodes.CONFLICT)
+
+    class EntityBase:
+        async def command(self, cmd_id, params=None, *, websocket):
+            return await next_command(cmd_id, params, websocket=websocket)
+
+    class Entity(CommandDispatchMixin, EntityBase):
+        pass
+
+    entity = Entity()
+    params, client = {"value": 42}, object()
+
+    async def dispatch(entity_arg, cmd_id, params_arg, *, websocket, call_next):
+        assert entity_arg is entity
+        assert cmd_id == "set"
+        assert params_arg is params
+        assert websocket is client
+        # The adapter can replace command fields before invoking the superclass.
+        command = CommandContext(
+            "test.entity", "adapted", {"value": 43}, client, None, 0, 1
+        )
+        return await call_next(command)
+
+    driver = SimpleNamespace(dispatch_command=AsyncMock(side_effect=dispatch))
+    if bound:
+        entity._command_driver = driver
+
+    assert await entity.command("set", params, websocket=client) == StatusCodes.CONFLICT
+    if bound:
+        driver.dispatch_command.assert_awaited_once()
+        next_command.assert_awaited_once_with(
+            "adapted", {"value": 43}, websocket=client
+        )
+    else:
+        driver.dispatch_command.assert_not_awaited()
+        next_command.assert_awaited_once_with("set", params, websocket=client)
