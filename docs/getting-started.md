@@ -229,18 +229,42 @@ async def main():
         config_class=MyDeviceConfig,
     )
 
-    # Register all configured PowerView hubs
-    await driver.register_all_device_instances()
+    try:
+        await driver.register_all_device_instances()
 
-    setup_handler = PowerviewSetupFlow.create_handler(driver, None)
-    await driver.api.init("driver.json", setup_handler)
+        setup_handler = MySetupFlow.create_handler(driver, None)
+        await driver.api.init("driver.json", setup_handler)
 
-    await asyncio.Future()
+        await driver.run()
+    finally:
+        # Also covers initialization failures before run() is reached.
+        await driver.shutdown()
 
 
 if __name__ == "__main__":
     asyncio.run(main())
 ```
+
+`run()` replaces an indefinite `await asyncio.Future()`. It waits until cancelled
+or until another task calls `shutdown()`, and awaits cleanup before returning.
+Cancellation still propagates to the caller. The outer `finally` above also
+covers startup failures; repeated and concurrent shutdown calls share one cleanup.
+
+Shutdown is terminal: create a new driver to restart the integration. It suspends
+connection and subscription work, cancels pending and executing buffered commands,
+and calls every device's `shutdown()`. Commands are never replayed. Handlers must
+cooperate with cancellation, and device cleanup should use appropriate network
+timeouts. One device's cleanup failure is logged without skipping other devices.
+
+The default device hook calls `disconnect()`. `WebSocketPollingDevice` instead
+stops both polling and WebSockets regardless of `keep_polling_on_disconnect`.
+Override `shutdown()` to close additional device resources, calling `super()` to
+retain the base cleanup. Use this hook for final cleanup rather than calling a
+Remote disconnect or standby handler from `main()`.
+
+These methods manage framework-owned work and devices. Integration-owned tasks,
+signal handling, and the ucapi server remain owned by the application and its
+runner; `asyncio.run()` shuts down remaining tasks when `main()` exits.
 
 **Key Points:**
 

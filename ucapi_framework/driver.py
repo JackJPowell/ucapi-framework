@@ -215,12 +215,73 @@ class BaseIntegrationDriver(Generic[DeviceT, ConfigT]):
         ] = {}
         self._subscriptions_suspended = False
         self._remote_lifecycle_lock = asyncio.Lock()
+        self._shutting_down = False
+        self._shutdown_task: asyncio.Task[None] | None = None
+        self._shutdown_complete = asyncio.Event()
+        self._device_shutdown_tasks: set[asyncio.Task[None]] = set()
         self._config_manager = None  # Set via config_manager property
         self.entity_id_separator = "."  # Default separator for entity IDs
         self._pending_setup_task: asyncio.Task | None = (
             None  # Task handle for entity registration during setup
         )
         self._setup_event_handlers()
+
+    async def run(self) -> None:
+        """Wait until cancelled or shut down, then await framework cleanup.
+
+        Call after integration-specific initialization (including api.init()).
+        Cancellation propagates after cleanup. This does not install signal
+        handlers or take ownership of the ucapi server or integration-owned tasks.
+        """
+        try:
+            await self._shutdown_complete.wait()
+        finally:
+            await self.shutdown()
+
+    async def shutdown(self) -> None:
+        """Permanently stop framework work and fully shut down every device.
+
+        Concurrent and repeated calls share one cleanup task. Cancelling a caller
+        does not cancel cleanup; a later call can await its completion. Device
+        failures are logged without preventing cleanup of other devices.
+
+        Active buffered commands are cancelled, not drained or retried. Custom
+        handlers and device cleanup must cooperate with asyncio cancellation.
+        Remote connect/wake cannot restart this driver after shutdown begins.
+        """
+        if self._shutdown_task is None:
+            self._shutting_down = True
+            self._subscriptions_suspended = True
+            self._shutdown_task = self._loop.create_task(self._shutdown())
+        await asyncio.shield(self._shutdown_task)
+
+    async def _shutdown(self) -> None:
+        try:
+            async with self._remote_lifecycle_lock:
+                await self._suspend_subscriptions()
+                if self._command_dispatcher is not None:
+                    await self._command_dispatcher.shutdown()
+                devices = list(self._device_instances.values())
+                results = await asyncio.gather(
+                    *(device.shutdown() for device in devices), return_exceptions=True
+                )
+                for device, result in zip(devices, results):
+                    if isinstance(result, BaseException):
+                        _LOG.error(
+                            "Failed to shut down device %s",
+                            device.identifier,
+                            exc_info=(type(result), result, result.__traceback__),
+                        )
+                # Removal/clear may already have detached a device from the map.
+                while self._device_shutdown_tasks:
+                    await asyncio.gather(
+                        *self._device_shutdown_tasks, return_exceptions=True
+                    )
+                self._entity_subscriptions.clear()
+                self._subscription_refresh_tasks.clear()
+                self._device_connection_tasks.clear()
+        finally:
+            self._shutdown_complete.set()
 
     @property
     def config_manager(self) -> BaseConfigManager | None:
@@ -400,6 +461,8 @@ class BaseIntegrationDriver(Generic[DeviceT, ConfigT]):
 
     def _schedule_subscription_refresh(self, entity: Entity) -> None:
         """Refresh a subscription against its current entity definition."""
+        if self._shutting_down:
+            return
         entity_id = entity.id
         previous_refresh = self._subscription_refresh_tasks.pop(entity_id, None)
         if previous_refresh is not None:
@@ -435,6 +498,8 @@ class BaseIntegrationDriver(Generic[DeviceT, ConfigT]):
     ) -> asyncio.Task:
         """Track driver-owned connection/subscription work for suspension."""
         task = self._loop.create_task(coroutine)
+        if self._shutting_down:
+            task.cancel()
         self._subscription_work_tasks.add(task)
         task.add_done_callback(self._subscription_work_tasks.discard)
         return task
@@ -477,6 +542,8 @@ class BaseIntegrationDriver(Generic[DeviceT, ConfigT]):
             await asyncio.gather(*tasks, return_exceptions=True)
 
     def _resume_subscriptions(self) -> None:
+        if self._shutting_down:
+            return
         was_suspended = self._subscriptions_suspended
         self._subscriptions_suspended = False
         if was_suspended and self._entity_subscriptions:
@@ -507,6 +574,8 @@ class BaseIntegrationDriver(Generic[DeviceT, ConfigT]):
         """
         _LOG.debug("Client connect command: connecting device(s)")
         async with self._remote_lifecycle_lock:
+            if self._shutting_down:
+                return
             self._resume_subscriptions()
             await self.api.set_device_state(ucapi.DeviceStates.CONNECTED)
             for device in self._device_instances.values():
@@ -521,6 +590,8 @@ class BaseIntegrationDriver(Generic[DeviceT, ConfigT]):
         """
         _LOG.debug("Client disconnect command: disconnecting device(s)")
         async with self._remote_lifecycle_lock:
+            if self._shutting_down:
+                return
             await self._suspend_subscriptions()
             for device in list(self._device_instances.values()):
                 await device.disconnect()
@@ -534,6 +605,8 @@ class BaseIntegrationDriver(Generic[DeviceT, ConfigT]):
         """
         _LOG.debug("Enter standby event: disconnecting device(s)")
         async with self._remote_lifecycle_lock:
+            if self._shutting_down:
+                return
             await self._suspend_subscriptions()
             for device in list(self._device_instances.values()):
                 await device.disconnect()
@@ -547,6 +620,8 @@ class BaseIntegrationDriver(Generic[DeviceT, ConfigT]):
         """
         _LOG.debug("Exit standby event: connecting device(s)")
         async with self._remote_lifecycle_lock:
+            if self._shutting_down:
+                return
             self._resume_subscriptions()
             for device in self._device_instances.values():
                 self._start_subscription_work(self._connect_device(device))
@@ -1196,6 +1271,8 @@ class BaseIntegrationDriver(Generic[DeviceT, ConfigT]):
         The command deadline covers admission and readiness only. Once invoked,
         the existing handler owns execution, its response and transport timing.
         """
+        if self._shutting_down:
+            return ucapi.StatusCodes.SERVICE_UNAVAILABLE
         now = asyncio.get_running_loop().time()
         dispatcher = self._command_dispatcher
         device = (
@@ -1687,6 +1764,8 @@ class BaseIntegrationDriver(Generic[DeviceT, ConfigT]):
         :param device_config: Device configuration
         :return: The created device instance
         """
+        if self._shutting_down:
+            raise RuntimeError("Cannot add devices after driver shutdown")
         device_id = self.get_device_id(device_config)
 
         if device_id in self._device_instances:
@@ -1726,6 +1805,8 @@ class BaseIntegrationDriver(Generic[DeviceT, ConfigT]):
 
         :param device_id: Device identifier
         """
+        if self._shutting_down:
+            return
         _LOG.debug("Device connected: %s", device_id)
 
         if self._subscriptions_suspended:
@@ -2682,6 +2763,22 @@ class BaseIntegrationDriver(Generic[DeviceT, ConfigT]):
 
         return list(entity_ids)
 
+    def _start_device_shutdown(self, device: DeviceT) -> None:
+        """Retain cleanup ownership after a device leaves the instance map."""
+        task = self._loop.create_task(device.shutdown())
+        self._device_shutdown_tasks.add(task)
+
+        def finished(done: asyncio.Task[None]) -> None:
+            self._device_shutdown_tasks.discard(done)
+            if not done.cancelled() and (error := done.exception()) is not None:
+                _LOG.error(
+                    "Failed to shut down removed device %s",
+                    device.identifier,
+                    exc_info=(type(error), error, error.__traceback__),
+                )
+
+        task.add_done_callback(finished)
+
     def remove_device(self, device_id: str) -> None:
         """
         Remove a configured device.
@@ -2699,7 +2796,7 @@ class BaseIntegrationDriver(Generic[DeviceT, ConfigT]):
                 self._command_dispatcher.cancel_device(device)
                 self._command_connecting.pop(device_id, None)
             device.events.remove_all_listeners()
-            self._loop.create_task(device.disconnect())
+            self._start_device_shutdown(device)
 
             # Remove all associated entities
             for entity_id in self.get_entity_ids_for_device(device_id):
@@ -2734,7 +2831,7 @@ class BaseIntegrationDriver(Generic[DeviceT, ConfigT]):
             self._forget_entity_subscription(entity_id)
         for device in self._device_instances.values():
             device.events.remove_all_listeners()
-            self._loop.create_task(device.disconnect())
+            self._start_device_shutdown(device)
         self._device_instances.clear()
         # clear() has no notifications: emit one removal per available entity.
         for entity_id in self.api.available_entities.get_ids():
@@ -2764,14 +2861,14 @@ class BaseIntegrationDriver(Generic[DeviceT, ConfigT]):
 
         :param device_config: Device configuration that was added
         """
-        if device_config is None:
+        if device_config is None or self._shutting_down:
             return
         _LOG.debug("Device added: %s", self.get_device_id(device_config))
 
         if self._require_connection_before_registry:
             # Schedule async device addition and expose the task so the setup flow
             # can await it before returning SetupComplete.
-            self._pending_setup_task = self._loop.create_task(
+            self._pending_setup_task = self._start_subscription_work(
                 self.async_add_configured_device(device_config)
             )
         else:

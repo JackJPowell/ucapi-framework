@@ -76,6 +76,9 @@ sent after a later wake. New buffered commands during suspension are also reject
 An executing handler is not interrupted by queue expiry, a cancelled requester,
 or pending-command invalidation. Its existing transport timing and lifecycle
 behavior continue to apply, and later commands retain their order until it ends.
+Terminal `driver.shutdown()` is different: it closes command admission and cancels
+and awaits buffered workers, including executing handlers. Those handlers must
+cooperate with asyncio cancellation; shutdown does not retry or replay them.
 The dispatcher does not retry handlers after exceptions or attempt to guess
 whether an operation reached the device. Handler status codes and exceptions are
 preserved. An unbounded handler can therefore block its device's queue; network

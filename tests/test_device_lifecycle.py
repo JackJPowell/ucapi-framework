@@ -52,6 +52,40 @@ async def settle():
         await asyncio.sleep(0)
 
 
+async def test_shutdown_fully_disconnects_each_device_pattern(device_case):
+    """Final cleanup stops the device's transport and owned background workers."""
+    _, device, _ = device_case
+    await device.connect()
+    await device.shutdown()
+    assert not device.is_connected
+    for attribute in (
+        "_poll_task",
+        "_ws_task",
+        "_ping_task",
+        "_watchdog_task",
+        "_reconnect_task",
+    ):
+        task = getattr(device, attribute, None)
+        assert task is None or task.done()
+
+
+async def test_hybrid_shutdown_stops_polling_even_when_disconnect_keeps_it(
+    mock_device_config,
+):
+    """Standby fallback policy does not keep polling alive at process exit."""
+    device = ConcreteWebSocketPollingDevice(
+        mock_device_config, ping_interval=0, keep_polling_on_disconnect=True
+    ).instance
+    await device.connect()
+    try:
+        await device.disconnect()
+        assert device._poll_task is not None and not device._poll_task.done()
+    finally:
+        await device.shutdown()
+    assert device._poll_task is None
+    assert device._ws_task is None
+
+
 async def test_concurrent_startup_has_one_owner(device_case):
     _, device, hook = device_case
     entered, release, connected = asyncio.Event(), asyncio.Event(), asyncio.Event()

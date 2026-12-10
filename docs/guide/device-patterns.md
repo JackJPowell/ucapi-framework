@@ -312,6 +312,17 @@ Hybrid device combining WebSocket for real-time updates with polling as a fallba
 - Continues polling if WebSocket fails
 - Graceful degradation
 
+Set `reconnect=True` to enable the same WebSocket retry loop as `WebSocketDevice`.
+The first connection attempt and retries then run in the background while polling
+continues independently. Configure `reconnect_interval`, `reconnect_max`, and
+`reconnect_backoff_factor` to control retry timing. These options are keyword-only.
+Repeated `connect()` calls reuse the active worker and poller.
+
+The default remains `reconnect=False` for existing integrations that manage
+WebSocket recovery in `poll_device()`. Polling does not reconnect automatically.
+`disconnect()` stops WebSocket retries and respects `keep_polling_on_disconnect`;
+`shutdown()` always stops both WebSocket recovery and polling.
+
 ### Example
 
 ```python
@@ -325,6 +336,7 @@ class MyHybridDevice(WebSocketPollingDevice):
             poll_interval=30,
             ping_interval=30,
             keep_polling_on_disconnect=True,
+            reconnect=True,
             config_manager=config_manager,
         )
         self.power: str = "OFF"
@@ -545,9 +557,9 @@ default driver standby handler calls `disconnect()` and its wake handler calls
 `connect()`, so standby cancels retries and wake starts a fresh cycle. Integrations
 that override these handlers must retain those calls to get this behavior.
 
-No new retry mechanism is added to `StatelessHTTPDevice`, `PollingDevice`, or
-`WebSocketPollingDevice`. The hybrid continues to disable WebSocket automatic
-reconnection and use its existing polling behavior.
+No new retry mechanism is added to `StatelessHTTPDevice` or `PollingDevice`.
+`WebSocketPollingDevice` can opt into the WebSocket retry loop with `reconnect=True`;
+automatic WebSocket recovery remains disabled by default.
 
 ---
 

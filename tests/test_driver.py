@@ -741,6 +741,7 @@ class TestBaseIntegrationDriver:
         driver.add_configured_device(config, connect=False)
 
         driver.remove_device("dev1")
+        driver.loop.run_until_complete(driver.shutdown())
 
         assert "dev1" not in driver._device_instances
 
@@ -752,6 +753,7 @@ class TestBaseIntegrationDriver:
         driver.add_configured_device(config2, connect=False)
 
         driver.clear_devices()
+        driver.loop.run_until_complete(driver.shutdown())
 
         assert len(driver._device_instances) == 0
 
