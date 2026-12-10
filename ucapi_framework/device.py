@@ -115,6 +115,9 @@ class BaseDeviceInterface(ABC):
         self._state: Any = None
         self._device_connect_task: asyncio.Task[bool] | None = None
         self._device_disconnect_task: asyncio.Task[None] | None = None
+        self._device_disconnect_full = False
+        self._resource_cleanup_task: asyncio.Task[None] | None = None
+        self._connection_cleanup_task: asyncio.Task[None] | None = None
 
     async def _run_device_connect(
         self, connect: Callable[[], Coroutine[Any, Any, bool]]
@@ -124,15 +127,28 @@ class BaseDeviceInterface(ABC):
         Cancellation of a connect caller cancels the shared attempt. Device-owned
         background workers are stopped by disconnect(), not by cancelling connect().
         """
-        while self._device_disconnect_task is not None:
+        while True:
             disconnecting = self._device_disconnect_task
-            await asyncio.shield(disconnecting)
-            if self._device_disconnect_task is disconnecting:
-                self._device_disconnect_task = None
-        task = self._device_connect_task
-        if task is None:
+            if disconnecting is not None:
+                await asyncio.shield(disconnecting)
+                if self._device_disconnect_task is disconnecting:
+                    self._device_disconnect_task = None
+                continue
+            task = self._device_connect_task
+            if task is not None:
+                break
+            cleaning = self._connection_cleanup_task or self._resource_cleanup_task
+            if cleaning is not None:
+                await asyncio.shield(cleaning)
+                if self._connection_cleanup_task is cleaning:
+                    self._connection_cleanup_task = None
+                if self._resource_cleanup_task is cleaning:
+                    self._resource_cleanup_task = None
+                # Disconnect or another connect may have started while waiting.
+                continue
             task = asyncio.create_task(connect())
             self._device_connect_task = task
+            break
         try:
             return await task
         finally:
@@ -140,14 +156,17 @@ class BaseDeviceInterface(ABC):
                 self._device_connect_task = None
 
     async def _run_device_disconnect(
-        self, disconnect: Callable[[], Coroutine[Any, Any, None]]
+        self, disconnect: Callable[[], Coroutine[Any, Any, None]], *, full: bool = True
     ) -> None:
         """Cancel startup, serialize cleanup, and keep cleanup alive if cancelled.
 
-        Queue disconnects rather than dropping later requests: a hybrid device's
-        second request may need to stop polling as well as its WebSocket.
+        Equivalent requests share cleanup. A full request following a hybrid
+        partial disconnect is queued so it also stops polling and resources.
         """
         previous = self._device_disconnect_task
+        if previous is not None and (self._device_disconnect_full or not full):
+            await asyncio.shield(previous)
+            return
 
         async def stop() -> None:
             if previous is not None:
@@ -156,10 +175,19 @@ class BaseDeviceInterface(ABC):
             if connecting is not None:
                 connecting.cancel()
                 await asyncio.gather(connecting, return_exceptions=True)
-            await disconnect()
+            # A cancelled startup/worker may have left shielded cleanup running.
+            cleaning = self._connection_cleanup_task
+            if cleaning is not None:
+                await asyncio.shield(cleaning)
+                if self._connection_cleanup_task is cleaning:
+                    self._connection_cleanup_task = None
+            await self._cleanup_steps(disconnect)
+            if full:
+                await self._release_resources()
 
         task = asyncio.create_task(stop())
         self._device_disconnect_task = task
+        self._device_disconnect_full = full
 
         def finished(done: asyncio.Task[None]) -> None:
             if self._device_disconnect_task is done:
@@ -177,6 +205,91 @@ class BaseDeviceInterface(ABC):
 
         task.add_done_callback(finished)
         await asyncio.shield(task)
+
+    async def cleanup_resources(self) -> None:
+        """Release integration-owned resources after full transport cleanup.
+
+        Override for sessions, executors, or other resources created by startup
+        hooks. Tolerate partial initialization and repeated calls, and attempt
+        all of your cleanup even when one resource fails. Creation hooks still
+        own resources allocated before returning ownership to the framework.
+        Do not call connect(), disconnect(), or shutdown() from this hook.
+        Hybrid partial disconnects preserve resources required by polling.
+        """
+
+    async def _cleanup_steps(
+        self, *steps: Callable[[], Coroutine[Any, Any, None]]
+    ) -> None:
+        """Attempt independent cleanup steps and report each failure."""
+        for step in steps:
+            try:
+                await step()
+            except (Exception, asyncio.CancelledError) as error:
+                _LOG.error(
+                    "[%s] Device cleanup failed",
+                    self.log_id,
+                    exc_info=(type(error), error, error.__traceback__),
+                )
+
+    async def _stop_worker(self, task: asyncio.Task | None) -> None:
+        """Stop a worker without allowing its failure to skip transport cleanup."""
+        if task is None:
+            return
+        if not task.done():
+            task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+        except Exception as error:
+            _LOG.error(
+                "[%s] Device worker failed during cleanup",
+                self.log_id,
+                exc_info=(type(error), error, error.__traceback__),
+            )
+
+    async def _release_resources(self) -> None:
+        """Share resource cleanup and shield it from cancellation of a caller."""
+        task = self._resource_cleanup_task
+        if task is None:
+            task = asyncio.create_task(self._cleanup_steps(self.cleanup_resources))
+            self._resource_cleanup_task = task
+        try:
+            await asyncio.shield(task)
+        finally:
+            if task.done() and self._resource_cleanup_task is task:
+                self._resource_cleanup_task = None
+
+    def _resources_required_by_polling(self) -> bool:
+        """Whether closing shared resources would interrupt a hybrid poller."""
+        return False
+
+    async def _cleanup_connection(
+        self, close_transport: Callable[[], Coroutine[Any, Any, None]]
+    ) -> None:
+        """Close an ended/failed attempt, then release unused shared resources.
+
+        An explicit disconnect owns final cleanup when it is already in progress.
+        Otherwise connection workers finish cleanup before attempting recovery.
+        """
+        task = self._connection_cleanup_task
+        if task is None:
+
+            async def cleanup() -> None:
+                await self._cleanup_steps(close_transport)
+                if (
+                    self._device_disconnect_task is None
+                    and not self._resources_required_by_polling()
+                ):
+                    await self._release_resources()
+
+            task = asyncio.create_task(cleanup())
+            self._connection_cleanup_task = task
+        try:
+            await asyncio.shield(task)
+        finally:
+            if task.done() and self._connection_cleanup_task is task:
+                self._connection_cleanup_task = None
 
     @property
     def device_config(self) -> Any:
@@ -412,11 +525,13 @@ class StatelessHTTPDevice(BaseDeviceInterface):
             return True
         except asyncio.CancelledError:
             self._is_connected = False
+            await self._cleanup_connection(self._disconnect_stateless_http)
             raise
         except Exception as err:  # pylint: disable=broad-exception-caught
             _LOG.error("[%s] Connection error: %s", self.log_id, err)
             self.events.emit(DeviceEvents.ERROR, self.identifier, str(err))
             self._is_connected = False
+            await self._cleanup_connection(self._disconnect_stateless_http)
             return False
 
     async def disconnect(self) -> None:
@@ -516,9 +631,13 @@ class PollingDevice(BaseDeviceInterface):
             self.events.emit(DeviceEvents.CONNECTED, self.identifier)
             _LOG.info("[%s] Connected and polling started", self.log_id)
             return True
+        except asyncio.CancelledError:
+            await self._cleanup_connection(self._disconnect_polling)
+            raise
         except Exception as err:  # pylint: disable=broad-exception-caught
             _LOG.error("[%s] Connection error: %s", self.log_id, err)
             self.events.emit(DeviceEvents.ERROR, self.identifier, str(err))
+            await self._cleanup_connection(self._disconnect_polling)
             return False
 
     async def disconnect(self) -> None:
@@ -529,13 +648,7 @@ class PollingDevice(BaseDeviceInterface):
         _LOG.debug("[%s] Disconnecting and stopping poll", self.log_id)
         self._stop_polling.set()
 
-        if self._poll_task and not self._poll_task.done():
-            self._poll_task.cancel()
-            try:
-                await self._poll_task
-            except asyncio.CancelledError:
-                pass
-
+        await self._stop_worker(self._poll_task)
         self._poll_task = None
         self.events.emit(DeviceEvents.DISCONNECTED, self.identifier)
 
@@ -683,13 +796,7 @@ class WebSocketDevice(BaseDeviceInterface):
         self._stop_ws.set()
 
         # Stop connection task
-        if self._ws_task and not self._ws_task.done():
-            self._ws_task.cancel()
-            try:
-                await self._ws_task
-            except asyncio.CancelledError:
-                pass
-
+        await self._stop_worker(self._ws_task)
         await self._cleanup_websocket()
         self._ws_task = None
         self.events.emit(DeviceEvents.DISCONNECTED, self.identifier)
@@ -697,22 +804,22 @@ class WebSocketDevice(BaseDeviceInterface):
     async def _cleanup_websocket(self) -> None:
         """Release the ping task and socket after any connection outcome."""
         self._is_connected = False
+        await self._cleanup_steps(self._stop_ping_task, self._close_websocket)
 
+    async def _stop_ping_task(self) -> None:
         if self._ping_task:
             ping_task = self._ping_task
             self._ping_task = None
-            if not ping_task.done():
-                ping_task.cancel()
-            try:
-                await ping_task
-            except asyncio.CancelledError:
-                pass
+            await self._stop_worker(ping_task)
 
+    async def _close_websocket(self) -> None:
         if self._ws:
             try:
                 await self.close_websocket()
             except Exception as err:  # pylint: disable=broad-exception-caught
-                _LOG.debug("[%s] Error closing WebSocket: %s", self.log_id, err)
+                _LOG.error(
+                    "[%s] Error closing WebSocket: %s", self.log_id, err, exc_info=True
+                )
             finally:
                 self._ws = None
 
@@ -739,7 +846,7 @@ class WebSocketDevice(BaseDeviceInterface):
             _LOG.error("[%s] WebSocket connection error: %s", self.log_id, err)
             self.events.emit(DeviceEvents.ERROR, self.identifier, str(err))
         finally:
-            await self._cleanup_websocket()
+            await self._cleanup_connection(self._cleanup_websocket)
 
     async def _connection_loop(self) -> None:
         """
@@ -778,7 +885,7 @@ class WebSocketDevice(BaseDeviceInterface):
                 _LOG.warning("[%s] WebSocket connection error: %s", self.log_id, err)
                 self.events.emit(DeviceEvents.ERROR, self.identifier, str(err))
             finally:
-                await self._cleanup_websocket()
+                await self._cleanup_connection(self._cleanup_websocket)
 
             # A normal close also needs cleanup and a paced reconnect.
             if not self._stop_ws.is_set():
@@ -1069,7 +1176,9 @@ class WebSocketPollingDevice(WebSocketDevice, PollingDevice):
         except asyncio.CancelledError:
             # Startup owns the poller too. A cancelled startup must not leave it
             # running when connect() never completed.
-            await self._disconnect_websocket_polling(stop_polling=started_polling)
+            await self._cleanup_connection(
+                lambda: self._disconnect_websocket_polling(stop_polling=started_polling)
+            )
             raise
         except Exception as err:  # pylint: disable=broad-exception-caught
             _LOG.warning("[%s] WebSocket connection error: %s", self.log_id, err)
@@ -1085,7 +1194,10 @@ class WebSocketPollingDevice(WebSocketDevice, PollingDevice):
         try:
             await self._message_loop()
         finally:
-            await self._cleanup_websocket()
+            await self._cleanup_connection(self._cleanup_websocket)
+
+    def _resources_required_by_polling(self) -> bool:
+        return self._poll_task is not None and not self._poll_task.done()
 
     async def disconnect(self, stop_polling: bool | None = None) -> None:
         """
@@ -1101,8 +1213,13 @@ class WebSocketPollingDevice(WebSocketDevice, PollingDevice):
         :param stop_polling: Override to force stop polling (True) or keep it running (False).
                            If None, uses keep_polling_on_disconnect setting.
         """
+        full = (
+            stop_polling
+            if stop_polling is not None
+            else not self._keep_polling_on_disconnect
+        )
         await self._run_device_disconnect(
-            lambda: self._disconnect_websocket_polling(stop_polling)
+            lambda: self._disconnect_websocket_polling(stop_polling), full=full
         )
 
     async def _disconnect_websocket_polling(
@@ -1127,10 +1244,7 @@ class WebSocketPollingDevice(WebSocketDevice, PollingDevice):
         self._is_connected = False
 
         # Stop WebSocket task
-        if self._ws_task:
-            if not self._ws_task.done():
-                self._ws_task.cancel()
-            await asyncio.gather(self._ws_task, return_exceptions=True)
+        await self._stop_worker(self._ws_task)
         self._ws_task = None
         await self._cleanup_websocket()
 
@@ -1306,11 +1420,11 @@ class ExternalClientDevice(BaseDeviceInterface):
             _LOG.error("[%s] Connection error: %s", self.log_id, err)
             self.events.emit(DeviceEvents.ERROR, self.identifier, str(err))
             self._is_connected = False
-            await self._cleanup_client()
+            await self._cleanup_connection(self._cleanup_client)
             return False
         except asyncio.CancelledError:
             self._is_connected = False
-            await self._cleanup_client()
+            await self._cleanup_connection(self._cleanup_client)
             raise
 
     async def disconnect(self) -> None:
@@ -1321,16 +1435,7 @@ class ExternalClientDevice(BaseDeviceInterface):
         _LOG.debug("[%s] Disconnecting", self.log_id)
 
         # Stop watchdog first
-        await self._stop_watchdog_task()
-
-        # Disconnect the external client
-        if self._client:
-            try:
-                await self.disconnect_client()
-            except Exception as err:  # pylint: disable=broad-exception-caught
-                _LOG.debug("[%s] Error during disconnect: %s", self.log_id, err)
-
-            self._client = None
+        await self._cleanup_steps(self._stop_watchdog_task, self._cleanup_client)
 
         self._is_connected = False
         self.events.emit(DeviceEvents.DISCONNECTED, self.identifier)
@@ -1352,13 +1457,7 @@ class ExternalClientDevice(BaseDeviceInterface):
         """Stop the watchdog task."""
         self._stop_watchdog.set()
 
-        if self._watchdog_task and not self._watchdog_task.done():
-            self._watchdog_task.cancel()
-            try:
-                await self._watchdog_task
-            except asyncio.CancelledError:
-                pass
-
+        await self._stop_worker(self._watchdog_task)
         self._watchdog_task = None
 
     async def _watchdog_loop(self) -> None:
@@ -1397,9 +1496,12 @@ class ExternalClientDevice(BaseDeviceInterface):
         if self._client:
             try:
                 await self.disconnect_client()
-            except Exception:  # pylint: disable=broad-exception-caught
-                pass
-            self._client = None
+            except Exception as error:  # pylint: disable=broad-exception-caught
+                _LOG.error(
+                    "[%s] Error closing external client", self.log_id, exc_info=error
+                )
+            finally:
+                self._client = None
 
     async def _reconnect(self) -> None:
         """Attempt to reconnect to the external client with retries."""
@@ -1459,7 +1561,7 @@ class ExternalClientDevice(BaseDeviceInterface):
                 # Explicit connect() and watchdog recovery share initialization.
                 if self.check_client_connected():
                     return
-                await self._cleanup_client()
+                await self._cleanup_connection(self._cleanup_client)
                 if await self._connect_client_internal():
                     return
             delay = min(
@@ -1593,19 +1695,20 @@ class PersistentConnectionDevice(BaseDeviceInterface):
         _LOG.debug("[%s] Stopping persistent connection", self.log_id)
         self._stop_reconnect.set()
 
-        if self._reconnect_task and not self._reconnect_task.done():
-            self._reconnect_task.cancel()
-            try:
-                await self._reconnect_task
-            except asyncio.CancelledError:
-                pass
-
-        if self._connection:
-            await self.close_connection()
-            self._connection = None
-
+        await self._stop_worker(self._reconnect_task)
+        await self._cleanup_steps(self._close_persistent_connection)
         self._reconnect_task = None
         self.events.emit(DeviceEvents.DISCONNECTED, self.identifier)
+
+    async def _close_persistent_connection(self) -> None:
+        if self._connection is not None:
+            try:
+                await self.close_connection()
+            except Exception as error:
+                self.events.emit(DeviceEvents.ERROR, self.identifier, str(error))
+                raise
+            finally:
+                self._connection = None
 
     @property
     def is_connected(self) -> bool:
@@ -1635,16 +1738,7 @@ class PersistentConnectionDevice(BaseDeviceInterface):
                 self.events.emit(DeviceEvents.ERROR, self.identifier, str(err))
 
             finally:
-                if self._connection:
-                    try:
-                        await self.close_connection()
-                    except Exception as err:  # pylint: disable=broad-exception-caught
-                        _LOG.warning(
-                            "[%s] Error closing connection: %s", self.log_id, err
-                        )
-                        self.events.emit(DeviceEvents.ERROR, self.identifier, str(err))
-                    finally:
-                        self._connection = None
+                await self._cleanup_connection(self._close_persistent_connection)
 
             # Normal connection loss needs the same pacing as an exception.
             if not self._stop_reconnect.is_set():

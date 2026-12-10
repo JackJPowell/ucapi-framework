@@ -8,8 +8,9 @@ All six device classes coordinate their base `connect()` and `disconnect()`
 implementations:
 
 - Concurrent `connect()` calls share an in-flight startup attempt and its result.
-- `disconnect()` cancels and waits for startup before stopping workers and closing
-  resources. A subsequent `connect()` waits for disconnect cleanup to finish.
+- `disconnect()` cancels and waits for startup before stopping workers, closing
+  transports, and calling `cleanup_resources()`. Overlapping full disconnects
+  share cleanup. A subsequent `connect()` waits for all cleanup to finish.
 - Cancelling a caller awaiting `connect()` cancels the shared startup attempt.
   Cancelling a caller awaiting `disconnect()` does not interrupt cleanup; the
   next connection still waits for it.
@@ -28,13 +29,54 @@ Resource creation hooks (`create_client()`, `create_websocket()` and
 `establish_connection()`) must propagate cancellation and release any partially
 created resources they have not yet returned to the framework. Lifecycle methods
 should be called from outside these hooks, rather than recursively during startup.
-Custom `disconnect()` overrides must stop their own background workers and call
-the base implementation to retain its lifecycle guarantees.
+Prefer implementing the creation/connection hooks and `cleanup_resources()` over
+overriding public `connect()` or `disconnect()`. This keeps lifecycle coordination
+in the framework. Custom public overrides remain responsible for work outside
+the base lifecycle.
 
 `WebSocketPollingDevice` retains its `keep_polling_on_disconnect` behavior.
 `connect()` can restore its WebSocket while reusing the existing poller, and a
 normal WebSocket closure releases the socket and ping task. Use `disconnect_all()`
 to stop both transports.
+
+### Additional resource cleanup
+
+Override the async `cleanup_resources()` hook to release resources such as client
+sessions or executors that the transport-specific close hook does not own. Its
+default implementation does nothing. On full disconnect and shutdown, the
+framework stops workers and closes transports before calling it. It also runs
+after failed or cancelled initialization, and before a standalone background
+connection worker attempts recovery. Cancelling a disconnect caller does not
+cancel cleanup; startup cancellation still propagates to its caller.
+
+For example, an external-client device can release its additional session here:
+
+```python
+async def cleanup_resources(self) -> None:
+    session = getattr(self, "_session", None)
+    self._session = None
+    if session is not None:
+        await session.close()
+```
+
+Hooks must tolerate partial initialization and repeated cleanup. Attempt all
+independent cleanup steps even if one fails, using `try/finally` where appropriate.
+The framework logs cleanup failures with tracebacks, continues other framework
+cleanup, and preserves the original initialization outcome or cancellation.
+An already-failed polling, socket, or watchdog worker cannot skip the remaining
+transport and resource cleanup.
+Do not call public lifecycle methods recursively from cleanup hooks.
+
+Creation hooks still own resources they allocate before returning ownership.
+If `create_client()` allocates an object and then fails before returning it, that
+hook must release the object itself. The resource hook complements existing
+`disconnect_client()`, `close_websocket()`, and `close_connection()` hooks.
+
+For hybrid devices, a WebSocket-only disconnect or failed WebSocket attempt does
+**not** call the resource hook while polling is still active. Shared resources
+stay available to `poll_device()`. `disconnect_all()` and `shutdown()` stop both
+workers and run full resource cleanup. A full disconnect requested during partial
+cleanup is queued and cannot be lost.
 
 ## Separation of Concerns
 

@@ -1,5 +1,15 @@
 # Changelog
 
+## v1.12.5 - 2026-12-10
+
+### Added
+
+- Async device `cleanup_resources()` hook coordinated with full disconnect,
+  shutdown, and failed/cancelled initialization. Cleanup follows transport closure,
+  is shielded from caller cancellation, and completes before reconnect. Concurrent
+  disconnects share cleanup; hybrid partial disconnects retain polling resources.
+  Cleanup failures are logged without skipping independent cleanup steps.
+
 ## v1.12.4 - 2026-12-10
 
 ### Fixed
