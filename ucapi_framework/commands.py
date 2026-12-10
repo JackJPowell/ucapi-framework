@@ -110,10 +110,13 @@ class CommandDispatcher:
         self.policy = policy
         self._prepare = prepare
         self._queues: dict[int, _DeviceQueue] = {}
+        self._closed = False
 
     async def dispatch(
         self, context: CommandContext, invoke: CommandHandler
     ) -> StatusCodes:
+        if self._closed:
+            return StatusCodes.SERVICE_UNAVAILABLE
         target = context.device
         if target is None:
             return await invoke(context)
@@ -168,6 +171,24 @@ class CommandDispatcher:
             # will be consumed by the worker without retaining a cancelled caller.
             entry.result.cancel()
             raise
+
+    async def shutdown(self) -> None:
+        """Close admission and cancel and await workers, including active sends.
+
+        Unlike standby invalidation, process shutdown cancels executing handlers.
+        Handlers must cooperate with asyncio cancellation. No command is replayed.
+        """
+        self._closed = True
+        self.cancel_pending()
+        workers = [
+            queue.worker for queue in self._queues.values() if queue.worker is not None
+        ]
+        for worker in workers:
+            worker.cancel()
+        if workers:
+            await asyncio.gather(*workers, return_exceptions=True)
+        # A worker cancelled before its first step never enters _run's finally.
+        self._queues.clear()
 
     def cancel_pending(self) -> None:
         """Invalidate all waiting commands, leaving executing handlers alone."""

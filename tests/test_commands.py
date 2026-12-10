@@ -407,6 +407,61 @@ async def test_command_without_device_bypasses_admission():
     assert not dispatcher._queues
 
 
+async def test_shutdown_cancels_active_handler_and_withdraws_queued_command():
+    """Terminal shutdown stops a send and never invokes or replays queued work."""
+    started, cancelled = asyncio.Event(), asyncio.Event()
+
+    async def handler(_):
+        started.set()
+        try:
+            await asyncio.Future()
+        finally:
+            cancelled.set()
+
+    dispatcher = CommandDispatcher(CommandBufferPolicy(), AsyncMock(return_value=True))
+    target = device()
+    active = asyncio.create_task(dispatcher.dispatch(context(target), handler))
+    await asyncio.wait_for(started.wait(), 1)
+    next_handler = AsyncMock(return_value=StatusCodes.OK)
+    queued = asyncio.create_task(dispatcher.dispatch(context(target), next_handler))
+    await asyncio.sleep(0)
+    await dispatcher.shutdown()
+    assert await asyncio.wait_for(asyncio.gather(active, queued), 1) == [
+        StatusCodes.SERVICE_UNAVAILABLE,
+        StatusCodes.SERVICE_UNAVAILABLE,
+    ]
+    assert cancelled.is_set()
+    next_handler.assert_not_awaited()
+    assert not dispatcher._queues
+    assert (
+        await dispatcher.dispatch(context(target), next_handler)
+        == StatusCodes.SERVICE_UNAVAILABLE
+    )
+    next_handler.assert_not_awaited()
+    await dispatcher.shutdown()
+
+
+async def test_shutdown_during_readiness_never_invokes_handler():
+    entered, cancelled = asyncio.Event(), asyncio.Event()
+
+    async def prepare(_):
+        entered.set()
+        try:
+            await asyncio.Future()
+        finally:
+            cancelled.set()
+
+    dispatcher = CommandDispatcher(CommandBufferPolicy(), prepare)
+    handler = AsyncMock()
+    request = asyncio.create_task(dispatcher.dispatch(context(device()), handler))
+    await asyncio.wait_for(entered.wait(), 1)
+    await dispatcher.shutdown()
+    assert await asyncio.wait_for(request, 1) == StatusCodes.SERVICE_UNAVAILABLE
+    assert cancelled.is_set()
+    handler.assert_not_awaited()
+    assert not dispatcher._queues
+
+
 @pytest.mark.parametrize("failure", [False, ConnectionError("not ready")])
 async def test_preparation_failure_skips_handler_and_releases_queue(failure):
     """Failed readiness propagates its outcome and allows subsequent work."""

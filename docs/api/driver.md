@@ -10,6 +10,8 @@ The driver is the central coordinator for your integration, managing device life
       show_source: false
       members:
         - __init__
+        - run
+        - shutdown
         - on_r2_connect_cmd
         - on_r2_disconnect_cmd
         - on_r2_enter_standby

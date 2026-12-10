@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Optional `reconnect` and WebSocket backoff settings on `WebSocketPollingDevice`,
+  reusing the WebSocket retry loop while polling continues independently. Automatic
+  reconnection remains disabled by default for compatibility.
+- `await driver.run()` to wait for cancellation or explicit shutdown and perform
+  framework cleanup before returning.
+- Idempotent `await driver.shutdown()` and device `shutdown()` hooks for terminal
+  cleanup independent of Remote disconnect/standby policies. Shutdown cancels
+  buffered commands and framework startup/subscription work, awaits device removal
+  cleanup, and stops hybrid polling even when disconnect keeps it running.
+
 ## v1.12.0
 
 ### Added

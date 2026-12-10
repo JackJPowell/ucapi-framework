@@ -358,6 +358,14 @@ class BaseDeviceInterface(ABC):
     async def disconnect(self) -> None:
         """Disconnect from the device."""
 
+    async def shutdown(self) -> None:
+        """Release all device resources when the integration exits.
+
+        Override when final cleanup differs from Remote disconnect or standby.
+        The default delegates to the device's disconnect implementation.
+        """
+        await self.disconnect()
+
 
 class StatelessHTTPDevice(BaseDeviceInterface):
     """
@@ -949,9 +957,9 @@ class WebSocketPollingDevice(WebSocketDevice, PollingDevice):
     Implementation uses multiple inheritance to compose WebSocketDevice and PollingDevice
     functionality without code duplication.
 
-    WebSocket reconnection is automatically disabled for this class since polling
-    provides the resilience. WebSocket will reconnect naturally through the hybrid
-    connect() implementation.
+    WebSocket automatic reconnection is opt-in via reconnect=True. Otherwise the
+    integration can retry connect() from its polling logic. Polling alone does
+    not automatically reconnect the WebSocket.
 
     Good for: Smart TVs, media players, IoT devices with multiple communication methods
     """
@@ -966,6 +974,11 @@ class WebSocketPollingDevice(WebSocketDevice, PollingDevice):
         keep_polling_on_disconnect: bool = True,
         config_manager: BaseConfigManager | None = None,
         driver: BaseIntegrationDriver | None = None,
+        *,
+        reconnect: bool = False,
+        reconnect_interval: float = BACKOFF_SEC,
+        reconnect_max: float = BACKOFF_MAX,
+        reconnect_backoff_factor: float = 2,
     ):
         """
         Initialize WebSocket + Polling device.
@@ -976,16 +989,22 @@ class WebSocketPollingDevice(WebSocketDevice, PollingDevice):
         :param ping_interval: WebSocket ping interval in seconds, 0 to disable (default: 30)
         :param ping_timeout: WebSocket ping timeout in seconds (default: 10)
         :param keep_polling_on_disconnect: Continue polling when WebSocket disconnects (default: True)
+        :param reconnect: Enable background WebSocket reconnection (default: False)
+        :param reconnect_interval: Initial WebSocket retry delay in seconds (default: 2)
+        :param reconnect_max: Maximum WebSocket retry delay in seconds (default: 30)
+        :param reconnect_backoff_factor: Retry delay multiplier (default: 2, 1 = fixed)
         :param config_manager: Optional config manager for persisting configuration updates
         """
         # Initialize both parent classes
-        # Disable auto-reconnect for WebSocket since polling provides resilience
         # Note: Python's MRO will handle calling BaseDeviceInterface.__init__ only once
         WebSocketDevice.__init__(
             self,
             device_config,
             loop,
-            reconnect=False,  # Disabled - we handle reconnection in connect()
+            reconnect=reconnect,
+            reconnect_interval=reconnect_interval,
+            reconnect_max=reconnect_max,
+            reconnect_backoff_factor=reconnect_backoff_factor,
             ping_interval=ping_interval,
             ping_timeout=ping_timeout,
             config_manager=config_manager,
@@ -1001,7 +1020,8 @@ class WebSocketPollingDevice(WebSocketDevice, PollingDevice):
         Establish WebSocket connection and start polling.
 
         Both WebSocket and polling tasks run concurrently. If WebSocket connection
-        fails, polling continues to provide state updates.
+        fails, polling continues to provide state updates. With reconnect=True,
+        the first WebSocket attempt and subsequent retries run in the background.
 
         :return: True if at least polling started successfully, False otherwise
         """
@@ -1018,13 +1038,19 @@ class WebSocketPollingDevice(WebSocketDevice, PollingDevice):
             return True
 
         _LOG.debug("[%s] Connecting WebSocket and starting polling", self.log_id)
-        self.events.emit(DeviceEvents.CONNECTING, self.identifier)
+        if not self._reconnect_enabled:
+            self.events.emit(DeviceEvents.CONNECTING, self.identifier)
 
         # Start polling task (from PollingDevice)
         started_polling = self._poll_task is None or self._poll_task.done()
         if started_polling:
             self._stop_polling.clear()
             self._poll_task = asyncio.create_task(self._poll_loop())
+
+        if self._reconnect_enabled:
+            # Reuse the WebSocket worker's retry, backoff and socket cleanup.
+            # Its CONNECTING event is emitted by the first background attempt.
+            return await self._connect_websocket()
 
         # Start WebSocket task (from WebSocketDevice)
         # Note: WebSocketDevice.connect() would emit CONNECTING again, so we manually start the task
@@ -1113,6 +1139,10 @@ class WebSocketPollingDevice(WebSocketDevice, PollingDevice):
             await self._disconnect_polling()
         else:
             self.events.emit(DeviceEvents.DISCONNECTED, self.identifier)
+
+    async def shutdown(self) -> None:
+        """Stop both WebSocket and polling, regardless of standby policy."""
+        await self.disconnect_all()
 
     async def disconnect_all(self) -> None:
         """
