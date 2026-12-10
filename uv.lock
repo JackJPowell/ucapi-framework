@@ -1613,7 +1613,7 @@ wheels = [
 
 [[package]]
 name = "ucapi-framework"
-version = "1.12.3"
+version = "1.12.4"
 source = { virtual = "." }
 dependencies = [
     { name = "aiohttp" },

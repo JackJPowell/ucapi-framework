@@ -1,5 +1,13 @@
 # Changelog
 
+## v1.12.4 - 2026-12-10
+
+### Fixed
+
+- Avoid redundant integration `CONNECTED` broadcasts when devices report connected
+  after the Remote connect handler has already announced that state. Entity
+  registration and state refresh still run for every device connection.
+
 ## v1.12.3 - 2026-12-10
 
 ### Added

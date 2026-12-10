@@ -1892,7 +1892,10 @@ class BaseIntegrationDriver(Generic[DeviceT, ConfigT]):
             _LOG.warning("Device %s is not configured", device_id)
             return
 
-        await self.api.set_device_state(ucapi.DeviceStates.CONNECTED)
+        # The Remote connect handler may already have announced availability.
+        # ucapi broadcasts even unchanged states; keep refreshing entities below.
+        if self.api.device_state != ucapi.DeviceStates.CONNECTED:
+            await self.api.set_device_state(ucapi.DeviceStates.CONNECTED)
 
         if self._device_instances.get(device_id) is not device:
             return
