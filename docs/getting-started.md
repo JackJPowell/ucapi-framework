@@ -215,7 +215,7 @@ _LOG = logging.getLogger(__name__)
 
 async def main():
     """Main entry point."""
-    logging.basicConfig(level=logging.INFO)
+    BaseIntegrationDriver.configure_logging()
 
     driver = BaseIntegrationDriver(
         device_class=MyDevice,
@@ -244,6 +244,27 @@ async def main():
 if __name__ == "__main__":
     asyncio.run(main())
 ```
+
+Call `configure_logging()` before constructing the driver. It calls
+`logging.basicConfig()` and defaults to `DEBUG` for `__main__` and every `.py` file
+beside the entry script. Discovery is not recursive and does not import modules.
+File stems are logger names, such as `device.py` → `device`; package entry points
+also configure the corresponding qualified names. Existing logging handlers and
+the root logger's level are preserved.
+
+Override discovery and the fallback level when needed:
+
+```python
+BaseIntegrationDriver.configure_logging(
+    files=["driver.py", "device.py", "media_player.py"],
+    default_level="INFO",
+)
+```
+
+`UC_LOG_LEVEL` takes precedence over `default_level`; level names are case
+insensitive. Invalid levels raise `ValueError`. Use `directory="/path/to/integration"`
+to discover modules somewhere other than the entry script's directory. An explicit
+`files` list replaces discovery, and `__main__` is always included.
 
 `run()` replaces an indefinite `await asyncio.Future()`. It waits until cancelled
 or until another task calls `shutdown()`, and awaits cleanup before returning.

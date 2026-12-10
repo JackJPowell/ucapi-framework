@@ -9,6 +9,7 @@ The driver is the central coordinator for your integration, managing device life
       show_root_heading: true
       show_source: false
       members:
+        - configure_logging
         - __init__
         - run
         - shutdown

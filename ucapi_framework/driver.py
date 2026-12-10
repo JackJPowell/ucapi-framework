@@ -9,9 +9,12 @@ Provides common event handlers and device lifecycle management.
 
 import asyncio
 import logging
-from collections.abc import Callable, Coroutine
+import os
+import sys
+from collections.abc import Callable, Coroutine, Iterable
 from dataclasses import is_dataclass
 from enum import Enum
+from pathlib import Path
 from typing import Any, Generic, TypeVar, TypeAlias, cast
 
 import ucapi
@@ -146,6 +149,66 @@ class BaseIntegrationDriver(Generic[DeviceT, ConfigT]):
         DeviceT: The device interface class (e.g., YamahaAVR)
         ConfigT: The device configuration class (e.g., YamahaDevice)
     """
+
+    @staticmethod
+    def configure_logging(
+        *,
+        files: Iterable[str | Path] | None = None,
+        default_level: str | int = "DEBUG",
+        directory: str | Path | None = None,
+    ) -> None:
+        """Configure integration loggers before constructing the driver.
+
+        UC_LOG_LEVEL overrides default_level. With no files selection, discover
+        Python files immediately inside directory, defaulting to the entry
+        script's directory rather than the working directory. Discovery never
+        imports modules. File stems become logger names (device.py -> device);
+        __main__ is always included. For package entry points, matching qualified
+        module names are configured too.
+
+        Calls logging.basicConfig() without replacing existing handlers or
+        changing the root logger's level. An explicit empty files list configures
+        only __main__. In interactive sessions, provide directory or files.
+        Invalid log levels and inaccessible discovery directories raise errors.
+        """
+        level = os.getenv("UC_LOG_LEVEL", default_level)
+        if isinstance(level, str):
+            name = level.strip().upper()
+            resolved = logging.getLevelNamesMapping().get(name)
+            if resolved is None:
+                raise ValueError(f"Unknown log level: {level!r}")
+            level = resolved
+        elif type(level) is not int:
+            raise ValueError(f"Log level must be a name or integer: {level!r}")
+
+        main = sys.modules.get("__main__")
+        entry_file = getattr(main, "__file__", None)
+        entry_directory = Path(entry_file).resolve().parent if entry_file else None
+        search_directory = (
+            Path(directory).resolve() if directory is not None else entry_directory
+        )
+        if files is None:
+            if search_directory is None:
+                raise ValueError(
+                    "Provide directory or files when there is no entry script"
+                )
+            files = sorted(
+                path
+                for path in search_directory.iterdir()
+                if path.is_file() and path.suffix == ".py"
+            )
+
+        names = {"__main__"}
+        package = getattr(main, "__package__", None)
+        for file in files:
+            stem = Path(file).stem
+            names.add(stem)
+            if package and search_directory == entry_directory:
+                names.add(package if stem == "__init__" else f"{package}.{stem}")
+
+        logging.basicConfig()
+        for name in sorted(names):
+            logging.getLogger(name).setLevel(level)
 
     def __init__(
         self,

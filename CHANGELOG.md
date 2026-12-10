@@ -1,5 +1,13 @@
 # Changelog
 
+## v1.12.3 - 2026-12-10
+
+### Added
+
+- `BaseIntegrationDriver.configure_logging()` for startup logging with a `DEBUG`
+  default, `UC_LOG_LEVEL` precedence, automatic discovery of adjacent Python
+  modules, and explicit file, directory, and fallback-level overrides.
+
 ## v1.12.2 - 2026-12-10
 
 ### Added
