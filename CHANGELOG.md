@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v1.12.1 - 2026-12-10
 
 ### Added
 
@@ -14,7 +14,7 @@
   buffered commands and framework startup/subscription work, awaits device removal
   cleanup, and stops hybrid polling even when disconnect keeps it running.
 
-## v1.12.0
+## v1.12.0 - 2026-12-09
 
 ### Added
 
