@@ -30,6 +30,12 @@ from ucapi_framework.driver import BaseIntegrationDriver
 
 from .discovery import DiscoveredDevice, BaseDiscovery
 from .config import BaseConfigManager
+from .oauth import (
+    OAuthCallbackError,
+    OAuthCallbackOptions,
+    OAuthCallbackResult,
+    OAuthCallbackSession,
+)
 from .migration import (
     MigrationData,
     migrate_entities_on_remote,
@@ -58,6 +64,7 @@ class SetupSteps(IntEnum):
     MIGRATION_CHECK = 9
     MIGRATION = 10
     ERROR = 11
+    OAUTH = 12
 
 
 class BaseSetupFlow(ABC, Generic[ConfigT]):
@@ -128,6 +135,19 @@ class BaseSetupFlow(ABC, Generic[ConfigT]):
         self._previous_version: str | None = (
             None  # Previous version for migration check
         )
+        self.oauth_session: OAuthCallbackSession | None = None
+        self.oauth_authorization_url: str | None = None
+        self.oauth_data: Any = None
+        self._oauth_lock = asyncio.Lock()
+        self._oauth_start_lock = asyncio.Lock()
+        self._oauth_request_task: asyncio.Task | None = None
+        self._oauth_active = False
+        self._oauth_attempt: object | None = None
+        self._oauth_aborting = False
+        self._oauth_update_only = False
+        self._oauth_exchange_complete = False
+        self._oauth_error: str | None = None
+        self._oauth_waiting = False
 
     @property
     def selected_config_id(self) -> str | None:
@@ -192,6 +212,56 @@ class BaseSetupFlow(ABC, Generic[ConfigT]):
         return driver_setup_handler
 
     async def handle_driver_setup(self, msg: SetupDriver) -> SetupAction:
+        """Dispatch setup, serializing OAuth attempts and cleaning up at exit."""
+        if not self.oauth_enabled:
+            return await self._dispatch_driver_setup(msg)
+        if isinstance(msg, DriverSetupRequest) and (
+            self.driver._oauth_setup_owner is not None or self._oauth_aborting
+        ):
+            return SetupError(error_type=IntegrationSetupError.OTHER)
+        if isinstance(msg, AbortDriverSetup):
+            self._oauth_aborting = True
+            task = self._oauth_request_task
+            if task is not None and task is not asyncio.current_task():
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+        async with self._oauth_lock:
+            if isinstance(msg, DriverSetupRequest):
+                owner = self.driver._oauth_setup_owner
+                if owner is not None or self.driver._shutting_down:
+                    return SetupError(error_type=IntegrationSetupError.OTHER)
+                self.driver._oauth_setup_owner = self
+                self._oauth_active = True
+                self._oauth_attempt = object()
+                self._oauth_update_only = False
+                self._oauth_exchange_complete = False
+                self._oauth_error = None
+                self._selected_config_id = None
+                self._pending_device_config = None
+                self._pre_discovery_data = {}
+            elif not self._oauth_active:
+                if isinstance(msg, AbortDriverSetup):
+                    self._oauth_aborting = False
+                    if self.driver._oauth_setup_owner is self:
+                        self.driver._oauth_setup_owner = None
+                return SetupError(error_type=IntegrationSetupError.OTHER)
+            self._oauth_request_task = asyncio.current_task()
+            try:
+                result = await self._dispatch_driver_setup(msg)
+                if isinstance(result, (SetupComplete, SetupError)):
+                    await self._finish_oauth_setup()
+                return result
+            except BaseException:
+                await self._finish_oauth_setup()
+                raise
+            finally:
+                self._oauth_request_task = None
+                if isinstance(msg, AbortDriverSetup):
+                    self._oauth_aborting = False
+                    if self.driver._oauth_setup_owner is self:
+                        self.driver._oauth_setup_owner = None
+
+    async def _dispatch_driver_setup(self, msg: SetupDriver) -> SetupAction:
         """
         Main dispatcher for setup requests.
 
@@ -203,7 +273,7 @@ class BaseSetupFlow(ABC, Generic[ConfigT]):
             self._add_mode = False
             return await self._handle_driver_setup_request(msg)
         elif isinstance(msg, UserDataResponse):
-            _LOG.debug("User data response: %s", msg)
+            _LOG.debug("Received setup form response")
             return await self._handle_user_data_response(msg)
         elif isinstance(msg, AbortDriverSetup):
             _LOG.info("Setup was aborted with code: %s", msg.error)
@@ -224,7 +294,6 @@ class BaseSetupFlow(ABC, Generic[ConfigT]):
         """
         reconfigure = msg.reconfigure
         _LOG.debug("Starting driver setup, reconfigure=%s", reconfigure)
-        _LOG.debug("setup_data: %s", msg.setup_data)
 
         # Check for migration requirement if previous_version is provided in setup_data
         # This allows programmatic detection (e.g., by manager) without requiring reconfigure mode
@@ -263,6 +332,9 @@ class BaseSetupFlow(ABC, Generic[ConfigT]):
         :return: Setup action
         """
         # Check if we're in an additional configuration flow
+        if self._setup_step == SetupSteps.OAUTH:
+            return await self._handle_oauth_response(msg)
+
         if self._pending_device_config is not None:
             return await self._handle_additional_configuration_response(msg)
 
@@ -373,6 +445,14 @@ class BaseSetupFlow(ABC, Generic[ConfigT]):
                 }
             )
 
+        if self.oauth_enabled:
+            dropdown_actions.append(
+                {
+                    "id": "oauth",
+                    "label": {"en": "Update OAuth authorization"},
+                }
+            )
+
         return RequestUserInput(
             {"en": "Configuration mode"},
             [
@@ -412,6 +492,14 @@ class BaseSetupFlow(ABC, Generic[ConfigT]):
         await asyncio.sleep(1)
 
         match action:
+            case "oauth" if self.oauth_enabled:
+                choice = msg.input_values.get("choice")
+                self._selected_config_id = (
+                    choice if choice and self.config.contains(choice) else None
+                )
+                self._oauth_update_only = True
+                return await self._enter_oauth()
+
             case "add":
                 self._add_mode = True
                 self._pre_discovery_data = {}
@@ -514,6 +602,13 @@ class BaseSetupFlow(ABC, Generic[ConfigT]):
 
         Attempts auto-discovery if available, otherwise shows manual entry.
         """
+        if (
+            self.oauth_enabled
+            and self._selected_config_id is None
+            and not self._oauth_exchange_complete
+        ):
+            return await self._enter_oauth()
+
         self._setup_step = SetupSteps.DISCOVER
 
         if self.discovery is None:
@@ -529,6 +624,282 @@ class BaseSetupFlow(ABC, Generic[ConfigT]):
 
         # No devices found, show manual entry
         return await self._handle_manual_entry()
+
+    @property
+    def oauth_enabled(self) -> bool:
+        """Whether this driver explicitly enables OAuth setup."""
+        return isinstance(
+            getattr(self.driver, "oauth_callbacks", None), OAuthCallbackOptions
+        )
+
+    @property
+    def oauth_result(self) -> OAuthCallbackResult | None:
+        """Read the validated callback without consuming it."""
+        return self.oauth_session.result if self.oauth_session else None
+
+    def get_oauth_result(self) -> OAuthCallbackResult | None:
+        """Nonblocking callback helper for custom setup screens."""
+        return self.oauth_result
+
+    @property
+    def oauth_error(self) -> str | None:
+        """Safe framework error text for an overridden authorization screen."""
+        return self._oauth_error
+
+    async def start_oauth(self) -> OAuthCallbackSession:
+        """Start or reuse this attempt's listener. Requires active OAuth setup.
+
+        Manual flows may call this instead of using the default screen. Closed
+        or terminal sessions are retained; call restart_oauth() for fresh state.
+        """
+        if not self.oauth_enabled or not self._oauth_active:
+            raise OAuthCallbackError(
+                "OAuth requires an active, opted-in setup attempt."
+            )
+        async with self._oauth_start_lock:
+            if self.oauth_session is None:
+                options = self.driver.oauth_callbacks
+                assert isinstance(options, OAuthCallbackOptions)
+                self.oauth_session = OAuthCallbackSession(options)
+                await self.oauth_session.start()
+            return self.oauth_session
+
+    async def close_oauth(self) -> None:
+        """Close the listener while preserving received data until setup exits."""
+        if self.oauth_session is not None:
+            await self.oauth_session.close()
+
+    async def restart_oauth(self) -> OAuthCallbackSession:
+        """Discard temporary authorization and create a fresh callback session.
+
+        This never changes saved configuration. Custom flows must not invoke it
+        concurrently with their own provider exchange or persistence operation.
+        """
+        await self.close_oauth()
+        if self.oauth_session is not None:
+            self.oauth_session.clear()
+        self.oauth_session = None
+        self.oauth_authorization_url = None
+        self.oauth_data = None
+        self._oauth_exchange_complete = False
+        self._oauth_error = None
+        self._oauth_waiting = False
+        return await self.start_oauth()
+
+    async def _finish_oauth_setup(self) -> None:
+        attempt = self._oauth_attempt
+        session = self.oauth_session
+        task = self._oauth_request_task
+        if task is not None and task is not asyncio.current_task():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        if session is not None:
+            await session.close()
+            session.clear()
+        # Concurrent cleanup may have released ownership already. It must never
+        # clear credentials or a listener belonging to a replacement attempt.
+        if self._oauth_attempt is not attempt:
+            return
+        self.oauth_session = None
+        self.oauth_authorization_url = None
+        self.oauth_data = None
+        self._oauth_active = False
+        self._oauth_attempt = None
+        self._oauth_error = None
+        self._oauth_waiting = False
+        self._oauth_exchange_complete = False
+        self._oauth_update_only = False
+        self._pending_device_config = None
+        self._selected_config_id = None
+        self._pre_discovery_data = {}
+        if self.driver._oauth_setup_owner is self and not self._oauth_aborting:
+            self.driver._oauth_setup_owner = None
+
+    async def get_oauth_authorization_url(self, session: OAuthCallbackSession) -> str:
+        """Build the provider URL using session.redirect_uri and session.state.
+
+        Called once per authorization attempt, after relay registration. Keep
+        library flow objects and PKCE verifiers on this setup instance, in memory.
+        """
+        raise NotImplementedError(
+            "Implement get_oauth_authorization_url() for OAuth setup"
+        )
+
+    async def handle_oauth_response(self, result: OAuthCallbackResult) -> Any:
+        """Exchange and validate the code; return integration-defined credentials.
+
+        The return value is stored as oauth_data for discovery/query_device().
+        This method must not persist replacement credentials before validation.
+        """
+        raise NotImplementedError("Implement handle_oauth_response() for OAuth setup")
+
+    async def save_oauth_configuration(self, oauth_data: Any) -> None:
+        """Commit validated credentials for the dedicated OAuth update action.
+
+        Implementations own credential scope, safe persistence, and reconnecting
+        running devices. selected_config_entry is optional context, not a mandate
+        to store credentials per device. Preserve existing config on failure.
+        Initial setup instead persists through the ordinary query_device path.
+        """
+        raise NotImplementedError(
+            "Implement save_oauth_configuration() for OAuth updates"
+        )
+
+    async def get_oauth_screen(self) -> RequestUserInput:
+        """Override to customize authorization UI; session and URL are ready.
+
+        Uses the configurator's label field for instructions and the link.
+        """
+        message = self._oauth_error or (
+            "We haven't received your sign-in response yet. Complete the relay step, then Continue."
+            if self._oauth_waiting
+            else (
+                "Open the authorization link in a new browser window. Complete sign-in, "
+                "then use the relay page's button to send the response to this integration. "
+                "Return here promptly and click Continue."
+            )
+        )
+        if (
+            not self._oauth_error
+            and self.oauth_session
+            and self.oauth_session.status
+            in (
+                "denied",
+                "expired",
+                "cancelled",
+                "failed",
+            )
+        ):
+            message = {
+                "denied": "Authorization was denied. Restart sign-in to try again.",
+                "expired": "Authorization expired. Restart sign-in to try again.",
+                "cancelled": "Authorization was cancelled. Restart sign-in to try again.",
+                "failed": "Could not receive authorization. Restart sign-in to try again.",
+            }[self.oauth_session.status]
+        settings = [
+            {
+                "id": "oauth_instructions",
+                "label": {"en": "Sign in"},
+                "field": {"label": {"value": {"en": message}}},
+            }
+        ]
+        if (
+            self.oauth_authorization_url
+            and not self._oauth_error
+            and self.oauth_session
+            and self.oauth_session.status in ("pending", "received")
+        ):
+            settings.append(
+                {
+                    "id": "oauth_link",
+                    "label": {"en": "Authorization"},
+                    "field": {
+                        "label": {
+                            "value": {
+                                "en": f"[Open authorization page](<{self.oauth_authorization_url}>)"
+                            }
+                        }
+                    },
+                }
+            )
+        settings.append(
+            {
+                "id": "oauth_action",
+                "label": {"en": "Action"},
+                "field": {
+                    "dropdown": {
+                        "value": "restart"
+                        if self._oauth_error
+                        or (
+                            self.oauth_session
+                            and self.oauth_session.status
+                            in ("denied", "expired", "cancelled", "failed")
+                        )
+                        else "continue",
+                        "items": [
+                            {"id": "continue", "label": {"en": "Continue"}},
+                            {"id": "restart", "label": {"en": "Restart sign-in"}},
+                        ],
+                    }
+                },
+            }
+        )
+        return RequestUserInput({"en": "Sign in to your account"}, settings)
+
+    async def _enter_oauth(self) -> RequestUserInput:
+        from urllib.parse import urlsplit
+
+        self._setup_step = SetupSteps.OAUTH
+        try:
+            if (
+                type(self).get_oauth_authorization_url
+                is BaseSetupFlow.get_oauth_authorization_url
+            ):
+                raise OAuthCallbackError(
+                    "Implement get_oauth_authorization_url() for OAuth setup."
+                )
+            if type(self).handle_oauth_response is BaseSetupFlow.handle_oauth_response:
+                raise OAuthCallbackError(
+                    "Implement handle_oauth_response() for OAuth setup."
+                )
+            if (
+                self._oauth_update_only
+                and type(self).save_oauth_configuration
+                is BaseSetupFlow.save_oauth_configuration
+            ):
+                raise OAuthCallbackError(
+                    "Implement save_oauth_configuration() to update OAuth authorization."
+                )
+            session = await self.start_oauth()
+            if self.oauth_authorization_url is None:
+                url = await self.get_oauth_authorization_url(session)
+                parsed = urlsplit(url)
+                if (
+                    parsed.scheme != "https"
+                    or not parsed.hostname
+                    or parsed.username is not None
+                    or parsed.password is not None
+                    or any(c.isspace() or c in "<>" for c in url)
+                ):
+                    raise OAuthCallbackError(
+                        "The integration must supply a valid HTTPS authorization URL."
+                    )
+                self.oauth_authorization_url = url
+        except OAuthCallbackError as exc:
+            self._oauth_error = str(exc)
+            await self.close_oauth()
+        except Exception:
+            self._oauth_error = "Could not prepare authorization. Check integration settings and restart sign-in."
+            await self.close_oauth()
+        return await self.get_oauth_screen()
+
+    async def _handle_oauth_response(self, msg: UserDataResponse) -> SetupAction:
+        if msg.input_values.get("oauth_action") == "restart":
+            try:
+                await self.restart_oauth()
+            except OAuthCallbackError as exc:
+                self._oauth_error = str(exc)
+                return await self.get_oauth_screen()
+            return await self._enter_oauth()
+        session = self.oauth_session
+        if self._oauth_error or session is None or session.status != "received":
+            if session and session.status == "pending" and not self._oauth_error:
+                self._oauth_waiting = True
+                return await self.get_oauth_screen()
+            return await self.get_oauth_screen()
+        try:
+            if not self._oauth_exchange_complete:
+                assert session.result is not None
+                self.oauth_data = await self.handle_oauth_response(session.result)
+                self._oauth_exchange_complete = True
+            if self._oauth_update_only:
+                await self.save_oauth_configuration(self.oauth_data)
+                return SetupComplete()
+        except Exception:
+            # Never expose library exceptions containing tokens/callback URLs.
+            self._oauth_error = "Could not validate or save authorization. Restart sign-in to try again."
+            return await self.get_oauth_screen()
+        return await self._handle_discovery()
 
     async def _await_setup_completion(self) -> None:
         """
