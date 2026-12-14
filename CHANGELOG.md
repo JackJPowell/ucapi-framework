@@ -4,12 +4,25 @@
 
 ### Added
 
+- Configuration `snapshot()` and `commit_updates()` for independent staging and
+  atomic updates of one or several existing entries, publishing only after a
+  successful save. Custom backends can implement `_store_snapshot()`.
+
 - Opt-in OAuth relay callback listener with setup-owned sessions, automatic
   authorization UI after preliminary forms, provider URL/exchange hooks, and an
   integration-defined credentials value available on the setup object.
 - Dedicated Update OAuth authorization action with an integration-owned save
   hook, plus manual start/close/restart helpers and cleanup on setup exit,
   cancellation, expiry, and driver shutdown.
+
+### Fixed
+
+- Persist configuration through a flushed/fsynced temporary file and atomic
+  replacement, preserving existing file permissions, ownership, and symlinks.
+  Legacy calls retain in-place storage for filesystems that prohibit replacement;
+  opt-in transactions fail safely on those filesystems.
+- Avoid appending a duplicate entry or firing an add callback when updating an
+  existing entry fails to persist. Existing in-place update semantics remain.
 
 ## v1.12.5 - 2026-12-10
 

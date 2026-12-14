@@ -740,6 +740,9 @@ class BaseSetupFlow(ABC, Generic[ConfigT]):
         running devices. selected_config_entry is optional context, not a mandate
         to store credentials per device. Preserve existing config on failure.
         Initial setup instead persists through the ordinary query_device path.
+        For BaseConfigManager, build replacements from config.snapshot(), then
+        call config.commit_updates() and raise if it returns False. Refresh
+        running device references only after a successful commit.
         """
         raise NotImplementedError(
             "Implement save_oauth_configuration() for OAuth updates"

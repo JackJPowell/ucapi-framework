@@ -41,6 +41,9 @@ setup.
 Implement these async methods on your `BaseSetupFlow` subclass:
 
 ```python
+from dataclasses import replace
+
+
 async def get_oauth_authorization_url(self, session) -> str:
     # Illustrative library calls: adapt these to your provider's client.
     # The library must use the supplied redirect URI and state unchanged.
@@ -58,10 +61,21 @@ async def handle_oauth_response(self, result):
 
 
 async def save_oauth_configuration(self, oauth_data) -> None:
-    # Integration-specific operation: commit the validated replacement safely.
-    # This example assumes the integration supplies an atomic account store.
-    await self.account_store.replace_credentials_atomically(oauth_data)
-    await self.reconnect_devices_for_account()
+    # Example for credentials stored on the selected device. Adapt field names
+    # and selection to your config; a shared account can update several entries.
+    selected = next(
+        (
+            entry
+            for entry in self.config.snapshot()
+            if self.config.get_device_id(entry) == self.selected_config_id
+        ),
+        None,
+    )
+    if selected is None:
+        raise ValueError("Select a configured device to update")
+    updated = replace(selected, oauth_credentials=oauth_data)
+    if not self.config.commit_updates([updated]):
+        raise OSError("Could not save OAuth credentials")
 ```
 
 The framework calls `get_oauth_authorization_url()` once per attempt, at runtime,
@@ -83,9 +97,18 @@ Your save hook decides whether credentials apply to one device, several devices,
 or a shared account, and handles reconnecting running devices. It must raise on
 failure and preserve previously saved credentials until the replacement is
 validated and safely committed. The framework does not clear existing
-configuration for this action. It cannot roll back arbitrary side effects in
-integration-defined storage. In particular, `BaseConfigManager.update()` mutates
-the entry before writing; it is not an atomic transaction or automatic rollback.
+configuration for this action. For the standard manager, use `snapshot()` to obtain
+independent copies (including nested credentials), then `commit_updates()` to save
+all affected existing entries together. Failed preparation or persistence leaves
+both the live configuration and the saved file unchanged. See
+[transactional updates](configuration.md#transactional-updates).
+
+After a successful commit, refresh the affected running devices' config references
+or arrange reconnection. A later connection failure does not undo the successful
+credential save. Custom storage still owns its transaction guarantees; the framework
+cannot roll back arbitrary external side effects. Existing `get()` is shallow and
+`update()` still mutates entries before saving for compatibility, so use the new
+methods when replacing credentials safely.
 
 Pending, denied, expired, cancelled, and failed attempts never call the save hook.
 Exchange/save errors require an explicit restart rather than retrying the same

@@ -516,7 +516,10 @@ class OAuthFlow(BaseSetupFlow[Config]):
             raise ValueError("secret-save-error")
         selected = self.selected_config_entry
         assert selected is not None
-        self.config.add_or_update(replace(selected, token=oauth_data["token"]))
+        if not self.config.commit_updates(
+            [replace(selected, token=oauth_data["token"])]
+        ):
+            raise OSError("Could not persist credentials")
 
     async def _handle_discovery(self):
         result = await super()._handle_discovery()
@@ -600,6 +603,27 @@ async def test_update_only_preserves_old_config_until_success(flow):
     assert flow.config.get("existing").token == "new-token"
     assert flow.exchanges == 1 and flow.saves == 1
     assert flow.discovery_data is None
+
+
+async def test_oauth_disk_failure_preserves_saved_credentials(flow, monkeypatch):
+    await enter_update(flow)
+    before = flow.config.get_backup_json()
+    with open(flow.config._cfg_file_path, encoding="utf-8") as stream:
+        saved = stream.read()
+    original = next(flow.config.all())
+    await callback(flow.oauth_session)
+
+    def fail_replace(*args):
+        raise OSError("disk error")
+
+    monkeypatch.setattr("ucapi_framework.config.os.replace", fail_replace)
+    screen = await flow.handle_driver_setup(user(oauth_action="continue"))
+    assert isinstance(screen, RequestUserInput) and "Restart sign-in" in str(screen)
+    assert flow.config.get_backup_json() == before
+    assert next(flow.config.all()) is original
+    with open(flow.config._cfg_file_path, encoding="utf-8") as stream:
+        assert stream.read() == saved
+    assert flow.exchanges == 1 and flow.saves == 1
 
 
 @pytest.mark.parametrize("failure", ["fail_exchange", "fail_save"])
