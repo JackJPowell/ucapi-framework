@@ -39,6 +39,7 @@ from ucapi import (
 
 from ucapi_framework.config import BaseConfigManager
 from .device import BaseDeviceInterface, DeviceEvents
+from .oauth import OAuthCallbackOptions
 from .commands import (
     CommandBufferPolicy,
     CommandContext,
@@ -219,6 +220,7 @@ class BaseIntegrationDriver(Generic[DeviceT, ConfigT]):
         driver_id: str | None = None,
         *,
         command_buffering: bool | CommandBufferPolicy = False,
+        oauth_callbacks: OAuthCallbackOptions | None = None,
     ):
         """
         Initialize the integration driver.
@@ -237,12 +239,21 @@ class BaseIntegrationDriver(Generic[DeviceT, ConfigT]):
                                   waiting for framework entities. True uses the
                                   default CommandBufferPolicy; False preserves
                                   direct handler dispatch.
+        :param oauth_callbacks: Explicit OAuth callback listener options. None
+                                disables OAuth. The listener starts only when an
+                                active setup flow enters its authorization step.
         """
         self._loop = loop if loop is not None else asyncio.get_event_loop()
         self.api = uc.IntegrationAPI(self._loop)
         self._device_class = device_class
         self._require_connection_before_registry = require_connection_before_registry
         self.driver_id = driver_id
+        if oauth_callbacks is not None and not isinstance(
+            oauth_callbacks, OAuthCallbackOptions
+        ):
+            raise TypeError("oauth_callbacks must be OAuthCallbackOptions or None")
+        self.oauth_callbacks = oauth_callbacks
+        self._oauth_setup_owner: Any = None
         if not isinstance(command_buffering, (bool, CommandBufferPolicy)):
             raise TypeError(
                 "command_buffering must be a boolean or CommandBufferPolicy"
@@ -320,6 +331,8 @@ class BaseIntegrationDriver(Generic[DeviceT, ConfigT]):
 
     async def _shutdown(self) -> None:
         try:
+            if self._oauth_setup_owner is not None:
+                await self._oauth_setup_owner._finish_oauth_setup()
             async with self._remote_lifecycle_lock:
                 await self._suspend_subscriptions()
                 if self._command_dispatcher is not None:

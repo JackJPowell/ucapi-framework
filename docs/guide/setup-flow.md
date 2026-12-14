@@ -104,6 +104,14 @@ class MySetupFlow(BaseSetupFlow[MyDeviceConfig]):
 
 ## Extension Points
 
+### OAuth Authorization
+
+Drivers opting in with `oauth_callbacks=OAuthCallbackOptions()` get an overridable
+authorization screen after preliminary forms and before discovery/manual entry.
+The framework manages callback delivery; provider URL construction, code exchange,
+and configuration persistence remain integration hooks. See [OAuth setup](oauth.md)
+for the complete contract, manual lifecycle helpers, and credential update action.
+
 ### Restore Prompt
 
 When a user starts initial setup (not reconfiguration), they are first asked if they want to restore from a backup. This is useful when upgrading integrations to allow users to import their previous configuration without having to set up a new device first.

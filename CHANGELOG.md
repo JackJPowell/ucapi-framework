@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Opt-in OAuth relay callback listener with setup-owned sessions, automatic
+  authorization UI after preliminary forms, provider URL/exchange hooks, and an
+  integration-defined credentials value available on the setup object.
+- Dedicated Update OAuth authorization action with an integration-owned save
+  hook, plus manual start/close/restart helpers and cleanup on setup exit,
+  cancellation, expiry, and driver shutdown.
+
 ## v1.12.5 - 2026-12-10
 
 ### Added

@@ -27,6 +27,18 @@ The setup flow handles user interaction for device configuration and discovery.
         - handle_pre_discovery_response
         - get_additional_configuration_screen
         - handle_additional_configuration_response
+        - oauth_enabled
+        - oauth_session
+        - oauth_result
+        - oauth_error
+        - get_oauth_result
+        - start_oauth
+        - close_oauth
+        - restart_oauth
+        - get_oauth_authorization_url
+        - get_oauth_screen
+        - handle_oauth_response
+        - save_oauth_configuration
 
 ## SetupSteps
 
@@ -34,3 +46,19 @@ The setup flow handles user interaction for device configuration and discovery.
     options:
       show_root_heading: true
       show_source: false
+
+## OAuth Callback Options
+
+::: ucapi_framework.oauth.OAuthCallbackOptions
+
+## OAuth Callback Session
+
+::: ucapi_framework.oauth.OAuthCallbackSession
+
+## OAuth Callback Result
+
+::: ucapi_framework.oauth.OAuthCallbackResult
+
+## OAuth Callback Error
+
+::: ucapi_framework.oauth.OAuthCallbackError

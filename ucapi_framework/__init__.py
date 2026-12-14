@@ -20,6 +20,12 @@ See ucapi_framework.discovery module documentation for details.
 
 from .driver import BaseIntegrationDriver, create_entity_id, EntitySource
 from .setup import BaseSetupFlow, SetupSteps
+from .oauth import (
+    OAuthCallbackError,
+    OAuthCallbackOptions,
+    OAuthCallbackResult,
+    OAuthCallbackSession,
+)
 from .config import BaseConfigManager, get_config_path
 from .entity import Entity
 from .commands import (
@@ -90,6 +96,10 @@ __all__ = [
     "BaseIntegrationDriver",
     "BaseSetupFlow",
     "SetupSteps",
+    "OAuthCallbackError",
+    "OAuthCallbackOptions",
+    "OAuthCallbackResult",
+    "OAuthCallbackSession",
     "BaseConfigManager",
     "get_config_path",
     "Entity",
