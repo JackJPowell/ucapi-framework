@@ -151,7 +151,6 @@ class OAuthCallbackSession:
         self._cleanup_task: asyncio.Task[None] | None = None
         self._done = asyncio.Event()
         self._redeem_lock = asyncio.Lock()
-        self._start_lock = asyncio.Lock()
         self._register_attempted = False
         self._started = False
         self._startup_task: asyncio.Task | None = None
@@ -167,127 +166,115 @@ class OAuthCallbackSession:
 
     async def start(self) -> None:
         """Bind and register once. Partial failures release all resources."""
-        async with self._start_lock:
-            if self._cleanup_task is not None:
-                raise OAuthCallbackError("Authorization is closed. Restart sign-in.")
-            if self._started:
-                return
-            self._startup_task = asyncio.current_task()
-            try:
-                # OS-assigned ports must satisfy the relay's restrictions too.
-                for _ in range(32):
-                    app = web.Application(client_max_size=4096)
-                    app.router.add_get(
-                        "/oauth/callback", self._callback, allow_head=False
-                    )
-                    self._runner = web.AppRunner(
-                        app, access_log=None, logger=_HTTP_LOGGER, shutdown_timeout=2
-                    )
-                    await self._runner.setup()
-                    site = web.TCPSite(
-                        self._runner, self.options.bind_host, self.options.port
-                    )
-                    await site.start()
-                    ports = {address[1] for address in self._runner.addresses}
-                    if len(ports) != 1:
-                        raise OAuthCallbackError(
-                            "Configure a single OAuth bind address."
-                        )
-                    self.port = ports.pop()
-                    try:
-                        _port(self.port)
-                        break
-                    except ValueError:
-                        await self._runner.cleanup()
-                        self._runner = None
-                else:
-                    raise OAuthCallbackError(
-                        "Could not allocate a permitted OAuth port."
-                    )
+        if self._cleanup_task is not None:
+            raise OAuthCallbackError("Authorization is closed. Restart sign-in.")
+        if self._started:
+            return
+        self._startup_task = asyncio.current_task()
+        try:
+            # OS-assigned ports must satisfy the relay's restrictions too.
+            for _ in range(32):
+                app = web.Application(client_max_size=4096)
+                app.router.add_get("/oauth/callback", self._callback, allow_head=False)
+                self._runner = web.AppRunner(
+                    app, access_log=None, logger=_HTTP_LOGGER, shutdown_timeout=2
+                )
+                await self._runner.setup()
+                site = web.TCPSite(
+                    self._runner, self.options.bind_host, self.options.port
+                )
+                await site.start()
+                ports = {address[1] for address in self._runner.addresses}
+                if len(ports) != 1:
+                    raise OAuthCallbackError("Configure a single OAuth bind address.")
+                self.port = ports.pop()
+                try:
+                    _port(self.port)
+                    break
+                except ValueError:
+                    await self._runner.cleanup()
+                    self._runner = None
+            else:
+                raise OAuthCallbackError("Could not allocate a permitted OAuth port.")
 
-                self._client = aiohttp.ClientSession(
-                    timeout=aiohttp.ClientTimeout(total=10), trust_env=False
-                )
-                loop = asyncio.get_running_loop()
-                registration_time = loop.time()
-                for attempt in range(3):
-                    challenge = (
-                        base64.urlsafe_b64encode(
-                            hashlib.sha256(self._proof.encode("ascii")).digest()
-                        )
-                        .decode("ascii")
-                        .rstrip("=")
+            self._client = aiohttp.ClientSession(
+                timeout=aiohttp.ClientTimeout(total=10), trust_env=False
+            )
+            loop = asyncio.get_running_loop()
+            registration_time = loop.time()
+            for attempt in range(3):
+                challenge = (
+                    base64.urlsafe_b64encode(
+                        hashlib.sha256(self._proof.encode("ascii")).digest()
                     )
-                    self._register_attempted = True
-                    try:
-                        data = await self._request(
-                            "/v1/sessions",
-                            {
-                                "state": self.state,
-                                "redemption_challenge": challenge,
-                                "integration_name": self.options.integration_name,
-                                "callback_port": self.options.advertised_port
-                                or self.port,
-                                "callback_scheme": "http",
-                            },
-                            expected=201,
-                        )
-                        break
-                    except _RelayResponseError as exc:
-                        if exc.status != 409 or attempt == 2:
-                            raise
-                        self.state = secrets.token_urlsafe(32)
-                        self._proof = secrets.token_urlsafe(32)
-                expiry = data.get("expires_at")
-                if (
-                    type(data.get("protocol_version")) is not int
-                    or data.get("protocol_version") != 1
-                    or data.get("state") != self.state
-                    or data.get("redirect_uri") != self.redirect_uri
-                    or not isinstance(expiry, (int, float))
-                    or isinstance(expiry, bool)
-                    or not math.isfinite(expiry)
-                ):
-                    raise OAuthCallbackError(
-                        "The OAuth relay returned an invalid registration."
-                    )
-                relay_lifetime = expiry / 1000 - datetime.now(timezone.utc).timestamp()
-                if not 0 < relay_lifetime <= 600:
-                    raise OAuthCallbackError(
-                        "The OAuth relay returned an invalid expiry."
-                    )
-                remaining = min(
-                    relay_lifetime,
-                    self.options.timeout - (loop.time() - registration_time),
+                    .decode("ascii")
+                    .rstrip("=")
                 )
-                if remaining <= 0 or remaining > 600:
-                    raise OAuthCallbackError(
-                        "The OAuth relay registration has expired."
+                self._register_attempted = True
+                try:
+                    data = await self._request(
+                        "/v1/sessions",
+                        {
+                            "state": self.state,
+                            "redemption_challenge": challenge,
+                            "integration_name": self.options.integration_name,
+                            "callback_port": self.options.advertised_port or self.port,
+                            "callback_scheme": "http",
+                        },
+                        expected=201,
                     )
-                self.expires_at = datetime.fromtimestamp(
-                    datetime.now(timezone.utc).timestamp() + remaining, timezone.utc
-                )
-                self._started = True
-                self._timer = asyncio.create_task(self._expire(remaining))
-            except BaseException as exc:
-                self.status = (
-                    "cancelled" if isinstance(exc, asyncio.CancelledError) else "failed"
-                )
-                self._done.set()
-                await self.close()
-                if isinstance(exc, asyncio.CancelledError):
-                    raise
-                if isinstance(exc, OAuthCallbackError):
-                    raise
-                if isinstance(exc, OSError):
-                    raise OAuthCallbackError(
-                        "Could not bind the OAuth listener. Check its address and port."
-                    ) from None
+                    break
+                except _RelayResponseError as exc:
+                    if exc.status != 409 or attempt == 2:
+                        raise
+                    self.state = secrets.token_urlsafe(32)
+                    self._proof = secrets.token_urlsafe(32)
+            expiry = data.get("expires_at")
+            if (
+                type(data.get("protocol_version")) is not int
+                or data.get("protocol_version") != 1
+                or data.get("state") != self.state
+                or data.get("redirect_uri") != self.redirect_uri
+                or not isinstance(expiry, (int, float))
+                or isinstance(expiry, bool)
+                or not math.isfinite(expiry)
+            ):
                 raise OAuthCallbackError(
-                    "Could not register with the OAuth relay. Restart sign-in."
+                    "The OAuth relay returned an invalid registration."
+                )
+            relay_lifetime = expiry / 1000 - datetime.now(timezone.utc).timestamp()
+            if not 0 < relay_lifetime <= 600:
+                raise OAuthCallbackError("The OAuth relay returned an invalid expiry.")
+            remaining = min(
+                relay_lifetime,
+                self.options.timeout - (loop.time() - registration_time),
+            )
+            if remaining <= 0 or remaining > 600:
+                raise OAuthCallbackError("The OAuth relay registration has expired.")
+            self.expires_at = datetime.fromtimestamp(
+                datetime.now(timezone.utc).timestamp() + remaining, timezone.utc
+            )
+            self._started = True
+            self._timer = asyncio.create_task(self._expire(remaining))
+        except BaseException as exc:
+            self.status = (
+                "cancelled" if isinstance(exc, asyncio.CancelledError) else "failed"
+            )
+            self._done.set()
+            await self.close()
+            if isinstance(exc, asyncio.CancelledError):
+                raise
+            if isinstance(exc, OAuthCallbackError):
+                raise
+            if isinstance(exc, OSError):
+                raise OAuthCallbackError(
+                    "Could not bind the OAuth listener. Check its address and port."
                 ) from None
-            finally:
-                self._startup_task = None
+            raise OAuthCallbackError(
+                "Could not register with the OAuth relay. Restart sign-in."
+            ) from None
+        finally:
+            self._startup_task = None
 
     async def _request(
         self, path: str, payload: dict[str, Any], *, expected: int = 200

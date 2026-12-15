@@ -29,6 +29,9 @@ The setup flow handles user interaction for device configuration and discovery.
         - handle_additional_configuration_response
         - oauth_enabled
         - requires_oauth
+        - oauth_reauthorization
+        - prepare_oauth
+        - continue_after_oauth
         - oauth_session
         - oauth_result
         - oauth_error

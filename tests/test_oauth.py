@@ -528,6 +528,81 @@ class OAuthFlow(BaseSetupFlow[Config]):
         return result
 
 
+class AccountOAuthFlow(BaseSetupFlow[Config]):
+    """Cloud account flow using public hooks only, without a custom save hook."""
+
+    def __init__(self, config_manager, *, driver):
+        super().__init__(config_manager, driver=driver)
+        self.preparations = []
+        self.continuations = 0
+        self.exchanges = 0
+        self.additional = False
+        self.preparation_error = False
+        self.continuation_error = False
+        self.additional_error = False
+        self.extra_screen_error = False
+        self.account_id = "account"
+        self.prepared = asyncio.Event()
+        self.prepare_release = None
+
+    def get_manual_entry_form(self):
+        raise AssertionError("Account authorization must bypass manual entry")
+
+    async def query_device(self, input_values):
+        raise AssertionError("Account authorization must bypass query_device")
+
+    async def prepare_oauth(self, selected_config):
+        assert self.oauth_session is None
+        self.preparations.append(selected_config)
+        self.prepared.set()
+        if self.prepare_release is not None:
+            await self.prepare_release.wait()
+        if self.preparation_error:
+            raise ValueError("private-preparation-secret")
+        self.client_credentials = (
+            selected_config.token if selected_config else "initial-client"
+        )
+
+    async def get_oauth_authorization_url(self, session):
+        assert self.client_credentials
+        return f"https://provider.test/authorize?state={session.state}"
+
+    async def handle_oauth_response(self, result):
+        self.exchanges += 1
+        return {"token": "private-new-account-token"}
+
+    async def continue_after_oauth(self, oauth_data):
+        self.continuations += 1
+        if self.continuation_error:
+            raise ValueError("private-continuation-secret")
+        identifier = (
+            self.selected_config_id if self.oauth_reauthorization else self.account_id
+        )
+        assert identifier is not None
+        return Config(identifier, "Validated account", oauth_data["token"])
+
+    async def get_additional_configuration_screen(self, device_config, previous_input):
+        if self.extra_screen_error:
+            raise ValueError("private-screen-secret")
+        if self.additional:
+            return RequestUserInput("Account preferences", [])
+        return None
+
+    async def handle_additional_configuration_response(self, msg):
+        if self.additional_error:
+            raise ValueError("private-additional-secret")
+        return None
+
+
+@pytest.fixture
+async def account_flow(flow):
+    account = AccountOAuthFlow(flow.config, driver=flow.driver)
+    try:
+        yield account
+    finally:
+        await account._finish_oauth_setup()
+
+
 @pytest.fixture
 async def flow(relay, tmp_path):
     config = BaseConfigManager(str(tmp_path), config_class=Config)
@@ -535,7 +610,7 @@ async def flow(relay, tmp_path):
         oauth_callbacks=OAuthCallbackOptions(
             relay_url=relay.origin, bind_host="127.0.0.1", port=0
         ),
-        _oauth_setup_owner=None,
+        _oauth_setup_flow=None,
         _shutting_down=False,
         _pending_setup_task=None,
     )
@@ -561,6 +636,203 @@ async def enter_update(flow):
     return await flow.handle_driver_setup(user(action="oauth", choice="existing"))
 
 
+async def test_preparation_runs_before_registration_and_only_once_per_attempt(
+    account_flow, relay
+):
+    await enter_initial(account_flow)
+    assert account_flow.preparations == [None]
+    session = account_flow.oauth_session
+    for _ in range(2):
+        await account_flow.handle_driver_setup(user(oauth_action="continue"))
+        assert await account_flow.start_oauth() is session
+    assert account_flow.preparations == [None] and len(relay.registrations) == 1
+    assert account_flow.continuations == 0
+    await account_flow.handle_driver_setup(user(oauth_action="restart"))
+    assert account_flow.preparations == [None, None]
+    assert len(relay.registrations) == 2
+
+
+async def test_preparation_failure_never_starts_listener_or_leaks_credentials(
+    account_flow, relay, caplog
+):
+    account_flow.preparation_error = True
+    screen = await enter_initial(account_flow)
+    assert "Could not prepare authorization" in str(screen)
+    assert not relay.registrations and account_flow.oauth_session is None
+    assert "private-preparation-secret" not in str(screen) + caplog.text
+    account_flow.preparation_error = False
+    await account_flow.handle_driver_setup(user(oauth_action="restart"))
+    assert len(account_flow.preparations) == 2 and len(relay.registrations) == 1
+
+
+async def test_abort_during_preparation_cleans_up_without_registering(
+    account_flow, relay
+):
+    account_flow.prepare_release = asyncio.Event()
+    entering = asyncio.create_task(enter_initial(account_flow))
+    await asyncio.wait_for(account_flow.prepared.wait(), 2)
+    result = await account_flow.handle_driver_setup(
+        AbortDriverSetup(error=IntegrationSetupError.OTHER)
+    )
+    assert isinstance(result, SetupError) and entering.cancelled()
+    assert not relay.registrations and account_flow.driver._oauth_setup_flow is None
+
+
+async def test_account_continuation_finalizes_without_private_overrides(account_flow):
+    await enter_initial(account_flow)
+    await callback(account_flow.oauth_session)
+    result = await account_flow.handle_driver_setup(user(oauth_action="continue"))
+    assert isinstance(result, SetupComplete)
+    saved = account_flow.config.get("account")
+    assert saved.token == "private-new-account-token"
+    assert account_flow.continuations == account_flow.exchanges == 1
+    assert account_flow.oauth_session is None and account_flow.oauth_data is None
+    assert account_flow.driver._oauth_setup_flow is None
+    assert account_flow.preparations == [None]
+
+
+async def test_account_continuation_preserves_normal_additional_screens(account_flow):
+    account_flow.additional = True
+    await enter_initial(account_flow)
+    await callback(account_flow.oauth_session)
+    screen = await account_flow.handle_driver_setup(user(oauth_action="continue"))
+    assert screen.title == "Account preferences"
+    assert account_flow._setup_step == SetupSteps.OAUTH_CONFIGURATION
+    assert not account_flow.config.contains("account")
+    result = await account_flow.handle_driver_setup(user())
+    assert isinstance(result, SetupComplete) and account_flow.config.contains("account")
+    assert account_flow.continuations == account_flow.exchanges == 1
+
+
+async def test_reauthorization_prepares_selected_config_and_framework_commits(
+    account_flow,
+):
+    await enter_update(account_flow)
+    assert account_flow.oauth_reauthorization
+    selected = account_flow.preparations[0]
+    assert selected.identifier == "existing" and selected.token == "old-token"
+    selected.token = "prepared-copy-only"
+    assert account_flow.config.get("existing").token == "old-token"
+    assert account_flow.client_credentials == "old-token"
+    await callback(account_flow.oauth_session)
+    result = await account_flow.handle_driver_setup(user(oauth_action="continue"))
+    assert isinstance(result, SetupComplete)
+    assert account_flow.config.get("existing").token == "private-new-account-token"
+    assert len(list(account_flow.config.all())) == 1
+
+
+@pytest.mark.parametrize("additional", [False, True])
+async def test_returned_reauthorization_config_save_failure_preserves_old_entry(
+    account_flow, monkeypatch, additional
+):
+    account_flow.additional = additional
+    await enter_update(account_flow)
+    original = next(account_flow.config.all())
+    with open(account_flow.config._cfg_file_path, encoding="utf-8") as stream:
+        before = stream.read()
+    await callback(account_flow.oauth_session)
+
+    def fail_replace(*args):
+        raise OSError("disk error")
+
+    monkeypatch.setattr("ucapi_framework.config.os.replace", fail_replace)
+    result = await account_flow.handle_driver_setup(user(oauth_action="continue"))
+    if additional:
+        assert result.title == "Account preferences"
+        result = await account_flow.handle_driver_setup(user())
+    assert isinstance(result, SetupError)
+    assert next(account_flow.config.all()) is original and original.token == "old-token"
+    with open(account_flow.config._cfg_file_path, encoding="utf-8") as stream:
+        assert stream.read() == before
+    assert (
+        account_flow.oauth_session is None
+        and account_flow.driver._oauth_setup_flow is None
+    )
+
+
+async def test_continuation_validation_failure_does_not_repeat_exchange_or_save(
+    account_flow, caplog
+):
+    account_flow.continuation_error = True
+    await enter_initial(account_flow)
+    await callback(account_flow.oauth_session)
+    screen = await account_flow.handle_driver_setup(user(oauth_action="continue"))
+    assert "Restart sign-in" in str(screen)
+    await account_flow.handle_driver_setup(user(oauth_action="continue"))
+    assert account_flow.continuations == account_flow.exchanges == 1
+    assert not list(account_flow.config.all())
+    assert "private-continuation-secret" not in str(screen) + caplog.text
+
+
+async def test_additional_screen_creation_failure_cannot_bypass_oauth_error(
+    account_flow,
+):
+    account_flow.extra_screen_error = True
+    await enter_initial(account_flow)
+    await callback(account_flow.oauth_session)
+    screen = await account_flow.handle_driver_setup(user(oauth_action="continue"))
+    assert "Restart sign-in" in str(screen)
+    assert account_flow._pending_device_config is None
+    await account_flow.handle_driver_setup(user(oauth_action="continue"))
+    assert not list(account_flow.config.all()) and account_flow.continuations == 1
+
+
+async def test_additional_validation_failure_does_not_log_oauth_credentials(
+    account_flow, caplog
+):
+    account_flow.additional = account_flow.additional_error = True
+    await enter_update(account_flow)
+    await callback(account_flow.oauth_session)
+    await account_flow.handle_driver_setup(user(oauth_action="continue"))
+    result = await account_flow.handle_driver_setup(user())
+    assert isinstance(result, SetupError)
+    assert account_flow.config.get("existing").token == "old-token"
+    assert "private-additional-secret" not in caplog.text
+    assert "private-new-account-token" not in caplog.text
+
+
+async def test_returned_reauthorization_config_cannot_replace_another_selected_id(
+    account_flow,
+):
+    account_flow.config.add_or_update(Config("other", "Other account"))
+    await enter_update(account_flow)
+    account_flow.continue_after_oauth = AsyncMock(
+        return_value=Config("other", "Wrong account", "new-token")
+    )
+    await callback(account_flow.oauth_session)
+    result = await account_flow.handle_driver_setup(user(oauth_action="continue"))
+    assert isinstance(result, SetupError)
+    assert account_flow.config.get("existing").token == "old-token"
+    assert account_flow.config.get("other").token == "old-token"
+
+
+async def test_provider_denial_does_not_invoke_account_continuation(
+    account_flow, relay
+):
+    await enter_initial(account_flow)
+    relay.error = "access_denied"
+    await callback(account_flow.oauth_session)
+    screen = await account_flow.handle_driver_setup(user(oauth_action="continue"))
+    assert "denied" in str(screen)
+    assert account_flow.continuations == account_flow.exchanges == 0
+    assert not list(account_flow.config.all())
+
+
+async def test_completed_account_finalization_does_not_run_again(account_flow):
+    await enter_initial(account_flow)
+    await callback(account_flow.oauth_session)
+    assert isinstance(
+        await account_flow.handle_driver_setup(user(oauth_action="continue")),
+        SetupComplete,
+    )
+    assert isinstance(
+        await account_flow.handle_driver_setup(user(oauth_action="continue")),
+        SetupError,
+    )
+    assert account_flow.continuations == account_flow.exchanges == 1
+    assert len(list(account_flow.config.all())) == 1
+
+
 async def test_default_setup_defers_listener_and_reuses_pending_screen(flow, relay):
     await flow.handle_driver_setup(DriverSetupRequest(reconfigure=False, setup_data={}))
     assert not relay.registrations and flow.oauth_session is None
@@ -582,9 +854,9 @@ async def test_local_branch_bypasses_oauth_without_bypassing_dispatcher(flow, re
     screen = await enter_initial(flow)
     assert screen.title == "Device" and flow._setup_step == SetupSteps.MANUAL_ENTRY
     assert not relay.registrations and flow.oauth_session is None
-    assert flow.driver._oauth_setup_owner is flow
+    assert flow.driver._oauth_setup_flow is flow
     await flow.handle_driver_setup(AbortDriverSetup(error=IntegrationSetupError.OTHER))
-    assert flow.driver._oauth_setup_owner is None
+    assert flow.driver._oauth_setup_flow is None
 
 
 async def test_branch_hook_reads_preliminary_data_before_listener_start(flow, relay):
@@ -615,7 +887,7 @@ async def test_initial_exchange_available_to_query_and_cleared_on_completion(flo
     assert isinstance(result, SetupComplete)
     assert flow.config.get("new").token == "new-token"
     assert flow.oauth_session is None and flow.oauth_data is None
-    assert session.result is None and flow.driver._oauth_setup_owner is None
+    assert session.result is None and flow.driver._oauth_setup_flow is None
 
 
 async def test_update_only_preserves_old_config_until_success(flow):
@@ -681,21 +953,19 @@ async def test_restart_replaces_session_without_old_cleanup_affecting_it(flow, r
     ] == 400
 
 
-async def test_duplicate_continue_exchanges_and_saves_once(flow):
+async def test_completed_authorization_does_not_exchange_again(flow):
     await enter_update(flow)
     await callback(flow.oauth_session)
-    flow.exchange_release = asyncio.Event()
-    first = asyncio.create_task(flow.handle_driver_setup(user(oauth_action="continue")))
-    await asyncio.wait_for(flow.exchange_started.wait(), 2)
-    second = asyncio.create_task(
-        flow.handle_driver_setup(user(oauth_action="continue"))
+    assert isinstance(
+        await flow.handle_driver_setup(user(oauth_action="continue")), SetupComplete
     )
-    flow.exchange_release.set()
-    await asyncio.gather(first, second)
+    assert isinstance(
+        await flow.handle_driver_setup(user(oauth_action="continue")), SetupError
+    )
     assert flow.exchanges == 1 and flow.saves == 1
 
 
-async def test_abort_during_exchange_preserves_config_and_releases_owner(flow):
+async def test_abort_during_exchange_preserves_config_and_cleans_up(flow):
     await enter_update(flow)
     await callback(flow.oauth_session)
     session = flow.oauth_session
@@ -709,26 +979,52 @@ async def test_abort_during_exchange_preserves_config_and_releases_owner(flow):
     )
     assert isinstance(result, SetupError) and exchange.cancelled()
     assert flow.config.get("existing").token == "old-token"
-    assert flow.driver._oauth_setup_owner is None and session.result is None
+    assert flow.driver._oauth_setup_flow is None and session.result is None
 
 
-async def test_concurrent_entry_is_busy_and_manual_lifecycle_is_available(flow, relay):
+@pytest.mark.parametrize("end", ["abort", "cancel"])
+async def test_abort_or_cancel_during_registration_releases_partial_start(
+    flow, relay, end
+):
+    relay.register_release = asyncio.Event()
+    starting = asyncio.create_task(enter_initial(flow))
+    await asyncio.wait_for(relay.register_started.wait(), 2)
+    session = flow.oauth_session
+    if end == "abort":
+        await flow.handle_driver_setup(
+            AbortDriverSetup(error=IntegrationSetupError.OTHER)
+        )
+    else:
+        starting.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await starting
+    assert starting.cancelled() and flow.oauth_session is None
+    assert session._client.closed and not session._runner.addresses
+    assert relay.cancellations and flow.driver._oauth_setup_flow is None
+
+
+async def test_repeated_preparation_failure_on_restart_remains_on_oauth_screen(
+    account_flow, relay
+):
+    account_flow.preparation_error = True
+    await enter_initial(account_flow)
+    screen = await account_flow.handle_driver_setup(user(oauth_action="restart"))
+    assert "Could not prepare authorization" in str(screen)
+    assert not relay.registrations
+    assert account_flow.driver._oauth_setup_flow is account_flow
+
+
+async def test_manual_lifecycle_is_available_during_sequential_setup(flow, relay):
     with pytest.raises(OAuthCallbackError, match="active"):
         await flow.start_oauth()
-    request = DriverSetupRequest(reconfigure=True, setup_data={})
-    await flow.handle_driver_setup(request)
-    assert isinstance(await flow.handle_driver_setup(request), SetupError)
-    other = OAuthFlow(flow.config, driver=flow.driver)
-    assert isinstance(await other.handle_driver_setup(request), SetupError)
+    await flow.handle_driver_setup(DriverSetupRequest(reconfigure=True, setup_data={}))
     session = await flow.start_oauth()
     assert await flow.start_oauth() is session
     await callback(session)
     await flow.close_oauth()
     assert flow.oauth_result is not None
     await flow.handle_driver_setup(AbortDriverSetup(error=IntegrationSetupError.OTHER))
-    await other.handle_driver_setup(request)
-    assert flow.driver._oauth_setup_owner is other
-    await other._finish_oauth_setup()
+    assert flow.driver._oauth_setup_flow is None
 
 
 async def test_plain_update_and_backup_bypass_authorization(flow, relay):
@@ -743,7 +1039,7 @@ async def test_driver_shutdown_cleans_active_setup(flow):
     session = flow.oauth_session
     # Exercise the real driver shutdown path with its unrelated work stubbed.
     driver = BaseIntegrationDriver.__new__(BaseIntegrationDriver)
-    driver._oauth_setup_owner = flow
+    driver._oauth_setup_flow = flow
     driver._remote_lifecycle_lock = asyncio.Lock()
     driver._suspend_subscriptions = AsyncMock()
     driver._command_dispatcher = None
@@ -756,33 +1052,6 @@ async def test_driver_shutdown_cleans_active_setup(flow):
     await driver._shutdown()
     assert session._client.closed and flow.oauth_session is None
     assert driver._shutdown_complete.is_set()
-
-
-async def test_late_attempt_cleanup_cannot_clear_replacement(flow, monkeypatch):
-    await enter_initial(flow)
-    old = flow.oauth_session
-    close = old.close
-    entered, release = asyncio.Event(), asyncio.Event()
-    calls = 0
-
-    async def delayed_close():
-        nonlocal calls
-        calls += 1
-        if calls == 1:
-            entered.set()
-            await release.wait()
-        await close()
-
-    monkeypatch.setattr(old, "close", delayed_close)
-    late_cleanup = asyncio.create_task(flow._finish_oauth_setup())
-    await asyncio.wait_for(entered.wait(), 2)
-    await flow._finish_oauth_setup()
-    await enter_initial(flow)
-    replacement = flow.oauth_session
-    release.set()
-    await late_cleanup
-    assert flow.oauth_session is replacement and replacement is not old
-    assert replacement.status == "pending" and flow.driver._oauth_setup_owner is flow
 
 
 async def test_missing_provider_hooks_fail_before_registration(

@@ -255,7 +255,7 @@ class BaseIntegrationDriver(Generic[DeviceT, ConfigT]):
         ):
             raise TypeError("oauth_callbacks must be OAuthCallbackOptions or None")
         self.oauth_callbacks = oauth_callbacks
-        self._oauth_setup_owner: Any = None
+        self._oauth_setup_flow: Any = None
         if not isinstance(command_buffering, (bool, CommandBufferPolicy)):
             raise TypeError(
                 "command_buffering must be a boolean or CommandBufferPolicy"
@@ -335,8 +335,8 @@ class BaseIntegrationDriver(Generic[DeviceT, ConfigT]):
 
     async def _shutdown(self) -> None:
         try:
-            if self._oauth_setup_owner is not None:
-                await self._oauth_setup_owner._finish_oauth_setup()
+            if self._oauth_setup_flow is not None:
+                await self._oauth_setup_flow._finish_oauth_setup()
             async with self._remote_lifecycle_lock:
                 await self._suspend_subscriptions()
                 if self._command_dispatcher is not None:

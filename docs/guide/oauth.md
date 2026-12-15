@@ -36,7 +36,7 @@ async def requires_oauth(self) -> bool:
 
 The hook runs after preliminary forms and before starting a listener or registering
 with the relay. False skips the authorization screen entirely. Driver OAuth opt-in
-and its dispatcher locking/cleanup remain active for the local branch. The default
+and its dispatcher cleanup remain active for the local branch. The default
 returns True and preserves current behavior. This hook controls automatic
 authorization for initial/Add/Reset; the explicit Update OAuth action still opens
 authorization directly. Integrations own account/branch selection for that action.
@@ -50,12 +50,15 @@ same screen and does not renew the session or regenerate the link.
 The listener validates and redeems the callback in the background. It closes after
 flushing its completion page, while preserving the result on the setup object.
 Continue exchanges and validates the code once, then resumes discovery/manual
-entry. Receipt of a callback alone is never presented as completed integration
+entry or finalizes an account returned by the continuation hook. Receipt of a callback alone is never presented as completed integration
 setup.
 
 ## Provider hooks
 
-Implement these async methods on your `BaseSetupFlow` subclass:
+Implement the provider URL and exchange methods on your `BaseSetupFlow` subclass.
+The save hook below is for integrations managing their own credential scope and
+runtime updates. Account-style integrations can instead return a configuration
+from the public continuation hook described below and let the framework save it.
 
 ```python
 from dataclasses import replace
@@ -112,7 +115,8 @@ when your setup handler exits or aborts.
 for denial. Its opaque return value becomes `self.oauth_data`, accessible to
 `discover_devices()`, `query_device()`, and additional configuration screens.
 Initial setup persists credentials through the ordinary configuration path;
-`save_oauth_configuration()` is called only by the dedicated OAuth update action.
+`save_oauth_configuration()` is called only by the dedicated OAuth update action
+when `continue_after_oauth()` returns None.
 
 For that update action, `self.selected_config_entry` provides optional context.
 Your save hook decides whether credentials apply to one device, several devices,
@@ -141,6 +145,82 @@ For shared refresh coordination and safe rotated-token persistence, see the
 optional [OAuth token manager](token-management.md). Provider requests can still
 use the integration's existing library.
 
+## Authorization preparation and account continuation
+
+Cloud account integrations do not need to override `_enter_oauth()` or
+`_handle_discovery()`. The framework provides two public hooks:
+
+```python
+async def prepare_oauth(self, selected_config) -> None:
+    # Illustrative provider code: adapt credentials and field names to your config.
+    if selected_config is None:
+        client_id = self._pre_discovery_data["client_id"]
+        client_secret = self._pre_discovery_data["client_secret"]
+    else:
+        client_id = selected_config.client_id
+        client_secret = selected_config.client_secret
+    self.authorizing_account = selected_config
+    self.provider = ProviderClient(client_id, client_secret)
+
+
+async def continue_after_oauth(self, oauth_data):
+    # Provider/account identity and available-device validation belong here.
+    account = await self.provider.validate_account_and_units(
+        oauth_data, expected_account=self.authorizing_account
+    )
+    return AccountConfig(
+        identifier=account.identifier,
+        name=account.name,
+        token=oauth_data,
+        client_id=self.provider.client_id,
+        client_secret=self.provider.client_secret,
+    )
+```
+
+`prepare_oauth(selected_config)` runs once per authorization attempt, before
+binding a listener, registering with the relay, or generating the provider URL.
+It also runs for manual `start_oauth()` and again for an explicit restart. Pending
+Continue submissions reuse the preparation and URL. The selected config is an
+independent deep copy of the chosen saved entry; None means initial/Add setup or
+a shared-account update without a selection. Preparation can stage credentials
+on the setup object without modifying the saved configuration. Its default is a
+no-op. Do not call the OAuth lifecycle helpers from inside this hook or persist
+credentials there. An exception prevents listener startup and offers Restart;
+use `OAuthCallbackError` for safe, actionable error text.
+
+`continue_after_oauth(oauth_data)` runs after a received code has been exchanged
+and its result stored on the setup object. It must validate the provider account
+and devices before returning a config instance. Return None to retain the existing
+route. `oauth_reauthorization` identifies the dedicated Update OAuth action.
+
+| Continuation result | Initial/Add authorization | Update OAuth authorization |
+| --- | --- | --- |
+| Config instance | Skip discovery/manual entry; use normal additional screens and finalization | Use additional screens, then atomically update the existing saved account |
+| None (default) | Continue discovery/manual entry | Call the public `save_oauth_configuration()` hook |
+
+Returning a config hands persistence to the framework: do not save it in the
+continuation hook too. Normal `get_additional_configuration_screen()` and
+`handle_additional_configuration_response()` hooks remain available, and their
+responses do not rerun code exchange or account continuation. Initial/Add account
+creation uses the existing finalization path; this feature does not change its
+legacy persistence contract or ordinary non-OAuth setup behavior.
+
+For a returned reauthorization config, the selected saved ID must stay unchanged.
+The framework uses `commit_updates()` without removing/re-adding the old entry;
+write failure, abort, or additional-screen validation failure preserves saved
+credentials. Custom managers must support the transactional storage hook for this
+route. Save failure returns a setup error and releases the OAuth attempt. No
+runtime reconnect or client rebuild happens automatically. Use the existing
+`save_oauth_configuration()` route when you need a multi-entry/custom transaction
+or the driver's optional runtime reconfiguration helper. A continuation returning
+None during reauthorization therefore still requires that save hook.
+
+Both hooks default to behavior compatible with existing OAuth subclasses.
+Pending/denied callbacks never invoke continuation. Provider exceptions are
+reported without exposing their details, and the normal dispatcher owns phase
+progression, cleanup, and temporary framework OAuth data. Integration-owned
+provider clients/resources remain the integration's responsibility.
+
 Pending, denied, expired, cancelled, and failed attempts never call the save hook.
 Exchange/save errors require an explicit restart rather than retrying the same
 provider code. Provider/library exception text is not displayed or logged by the
@@ -152,6 +232,7 @@ that explicitly redact credentials if more detail is needed.
 | Setup member | Meaning |
 | --- | --- |
 | `oauth_enabled` | Driver explicitly supplies `OAuthCallbackOptions` |
+| `oauth_reauthorization` | Current attempt uses the dedicated Update OAuth action |
 | `oauth_session` | Current callback session, or `None` before authorization |
 | `oauth_result` / `get_oauth_result()` | Nonblocking validated callback, or `None` |
 | `oauth_data` | Opaque result of your successful exchange hook |
@@ -167,8 +248,8 @@ terminal session states and `oauth_error` clearly.
 Session members include `state`, `redirect_uri`, UTC `expires_at`, `status`, and
 `result`. Status is one of `pending`, `received`, `denied`, `expired`, `cancelled`,
 or `failed`. Results contain `state` and exactly one of `code` or `error`. Reading
-the result never consumes it. The default flow serializes form submissions and
-does not exchange a code twice. Temporary framework OAuth data and pending device
+the result never consumes it. The default flow advances from waiting to exchange,
+continuation, and finalization, and does not exchange a code twice. Temporary framework OAuth data and pending device
 configuration are discarded on setup exit; persisted tokens are unaffected.
 
 ## Manual lifecycle
@@ -187,15 +268,24 @@ These helpers require an opted-in setup dispatched through the base
 steps. `start_oauth()` does not generate a provider URL or exchange a code; manual
 steps call their provider hooks as needed. It reuses terminal sessions too, until
 an explicit restart. `restart_oauth()` starts the replacement session but leaves
-URL construction to the caller/default screen. Never restart concurrently with a
-custom token exchange or save operation. Custom code reading/exchanging results
+URL construction to the caller/default screen. Await lifecycle helpers sequentially
+from setup steps. Do not start them as background work, overlap lifecycle calls,
+or call them from preparation/exchange/save hooks. Custom code reading/exchanging results
 owns its own exchange-once guard.
 
 `await session.wait()` is available to background tasks. Never wait for browser
 completion inside a setup request. Aborts, failures, completion, and driver
-shutdown still clean up manually started sessions. One active setup is allowed
-per driver; concurrent new setup requests are rejected until the active attempt
-finishes or aborts.
+shutdown still clean up manually started sessions.
+
+The Remote supplies one active, sequential, unidirectional setup flow. The framework
+follows that contract rather than coordinating competing handlers, replacement
+attempts, or overlapping form submissions. Internally, one OAuth phase tracks
+preparation, waiting, exchange, continuation, finalization, and failure. A pending
+setup request can still be cancelled by abort/shutdown, including during listener
+registration or provider exchange. Browser callbacks run independently and retain
+their own validation and one-time redemption protection. Token refresh coordination
+also remains independent: polling tasks sharing an account can refresh concurrently
+even though setup itself is sequential.
 
 ## Listener and relay configuration
 

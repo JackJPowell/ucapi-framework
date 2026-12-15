@@ -1,8 +1,19 @@
 # Changelog
 
-## v1.13.0-beta.5
+## v1.13.0-beta.6
 
 ### Added
+
+- Simplified OAuth setup around the Remote's single sequential flow: explicit
+  phases replace setup ownership, generation tracking, setup locks, and redundant
+  flags. Public hooks and lifecycle helpers are preserved; abort/shutdown cleanup,
+  independent browser callback validation, and shared token refresh remain.
+
+- Public `prepare_oauth(selected_config)` and `continue_after_oauth(oauth_data)`
+  hooks for provider credential preparation and validated account finalization,
+  without overriding private OAuth/discovery routing. Returned reauthorization
+  configurations use transactional updates and preserve saved credentials on
+  failure; existing provider save hooks remain supported.
 
 - Setup `requires_oauth()` hook for local/cloud branches without overriding
   discovery or bypassing dispatcher lifecycle management.
