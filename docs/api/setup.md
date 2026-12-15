@@ -28,6 +28,7 @@ The setup flow handles user interaction for device configuration and discovery.
         - get_additional_configuration_screen
         - handle_additional_configuration_response
         - oauth_enabled
+        - requires_oauth
         - oauth_session
         - oauth_result
         - oauth_error
@@ -62,3 +63,15 @@ The setup flow handles user interaction for device configuration and discovery.
 ## OAuth Callback Error
 
 ::: ucapi_framework.oauth.OAuthCallbackError
+
+## OAuth Token Manager
+
+::: ucapi_framework.tokens.OAuthTokenManager
+
+::: ucapi_framework.tokens.OAuthTokenError
+
+::: ucapi_framework.tokens.OAuthTokenRefreshError
+
+::: ucapi_framework.tokens.OAuthTokenPersistenceError
+
+::: ucapi_framework.tokens.OAuthReauthorizationRequired

@@ -577,6 +577,31 @@ async def test_default_setup_defers_listener_and_reuses_pending_screen(flow, rel
     assert flow.url_calls == 1
 
 
+async def test_local_branch_bypasses_oauth_without_bypassing_dispatcher(flow, relay):
+    flow.requires_oauth = AsyncMock(return_value=False)
+    screen = await enter_initial(flow)
+    assert screen.title == "Device" and flow._setup_step == SetupSteps.MANUAL_ENTRY
+    assert not relay.registrations and flow.oauth_session is None
+    assert flow.driver._oauth_setup_owner is flow
+    await flow.handle_driver_setup(AbortDriverSetup(error=IntegrationSetupError.OTHER))
+    assert flow.driver._oauth_setup_owner is None
+
+
+async def test_branch_hook_reads_preliminary_data_before_listener_start(flow, relay):
+    flow.get_pre_discovery_screen = AsyncMock(
+        return_value=RequestUserInput("Connection type", [])
+    )
+
+    async def requires_oauth():
+        assert flow.oauth_session is None and not relay.registrations
+        return flow._pre_discovery_data.get("connection") == "cloud"
+
+    flow.requires_oauth = requires_oauth
+    await enter_initial(flow)
+    screen = await flow.handle_driver_setup(user(connection="local"))
+    assert screen.title == "Device" and not relay.registrations
+
+
 async def test_initial_exchange_available_to_query_and_cleared_on_completion(flow):
     await enter_initial(flow)
     session = flow.oauth_session

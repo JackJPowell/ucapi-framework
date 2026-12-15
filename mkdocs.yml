@@ -83,6 +83,7 @@ nav:
   - User Guide:
       - Setup Flow: guide/setup-flow.md
       - OAuth Setup: guide/oauth.md
+      - OAuth Token Management: guide/token-management.md
       - Device Patterns: guide/device-patterns.md
       - Configuration Management: guide/configuration.md
       - Discovery: guide/discovery.md

@@ -1,5 +1,19 @@
 # Changelog
 
+## v1.13.0-beta.5
+
+### Added
+
+- Setup `requires_oauth()` hook for local/cloud branches without overriding
+  discovery or bypassing dispatcher lifecycle management.
+- Public `get_device()`/`reconfigure_devices()` APIs and device prepare/apply hooks
+  to apply saved configuration live by default. Explicit `restart=True` quiesces
+  old work before a commit and reconnects through the normal lifecycle while
+  preserving subscription suspension/intent.
+- Optional provider-independent `OAuthTokenManager` with shared refresh work,
+  sync/async persistence, retained rotated tokens on save failure, serialized
+  validated replacements, and cancellation-safe operation cleanup.
+
 ## v1.13.0-beta.4
 
 ### Added

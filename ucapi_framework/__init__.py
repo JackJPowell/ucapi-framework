@@ -26,6 +26,14 @@ from .oauth import (
     OAuthCallbackResult,
     OAuthCallbackSession,
 )
+from .tokens import (
+    OAuthTokenManager,
+    OAuthTokenError,
+    OAuthTokenRefreshError,
+    OAuthTokenPersistenceError,
+    OAuthReauthorizationRequired,
+)
+from .reconfiguration import DeviceReconfigurationError, DeviceReconfigurationResult
 from .config import BaseConfigManager, get_config_path
 from .entity import Entity
 from .commands import (
@@ -100,6 +108,13 @@ __all__ = [
     "OAuthCallbackOptions",
     "OAuthCallbackResult",
     "OAuthCallbackSession",
+    "OAuthTokenManager",
+    "OAuthTokenError",
+    "OAuthTokenRefreshError",
+    "OAuthTokenPersistenceError",
+    "OAuthReauthorizationRequired",
+    "DeviceReconfigurationError",
+    "DeviceReconfigurationResult",
     "BaseConfigManager",
     "get_config_path",
     "Entity",

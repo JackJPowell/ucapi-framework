@@ -24,6 +24,23 @@ only when entering this step. Ordinary Update, Remove, Backup, Restore, and
 Migration bypass authorization. Use **Update OAuth authorization** to replace
 credentials without discovery or device setup.
 
+### Local and cloud branches
+
+Override `requires_oauth()` to bypass authorization for a local-controller branch
+while retaining the base setup dispatcher and ordinary discovery dispatch:
+
+```python
+async def requires_oauth(self) -> bool:
+    return self._pre_discovery_data.get("connection_type") == "cloud"
+```
+
+The hook runs after preliminary forms and before starting a listener or registering
+with the relay. False skips the authorization screen entirely. Driver OAuth opt-in
+and its dispatcher locking/cleanup remain active for the local branch. The default
+returns True and preserves current behavior. This hook controls automatic
+authorization for initial/Add/Reset; the explicit Update OAuth action still opens
+authorization directly. Integrations own account/branch selection for that action.
+
 The framework binds a temporary HTTP listener and registers a relay session before
 asking your integration to build the provider URL. The default screen displays a
 Markdown link and instructions to return and Continue after completing the relay
@@ -74,8 +91,13 @@ async def save_oauth_configuration(self, oauth_data) -> None:
     if selected is None:
         raise ValueError("Select a configured device to update")
     updated = replace(selected, oauth_credentials=oauth_data)
-    if not self.config.commit_updates([updated]):
-        raise OSError("Could not save OAuth credentials")
+    result = await self.driver.reconfigure_devices(
+        [updated.identifier],
+        commit=lambda: self.config.commit_updates([updated]),
+        restart=True,  # Use only if old client/refresh work must be stopped.
+    )
+    # A failed prepare/save raises DeviceReconfigurationError. result.failed is
+    # a runtime failure after saving; report/retry that separately from OAuth.
 ```
 
 The framework calls `get_oauth_authorization_url()` once per attempt, at runtime,
@@ -104,11 +126,20 @@ both the live configuration and the saved file unchanged. See
 [transactional updates](configuration.md#transactional-updates).
 
 After a successful commit, refresh the affected running devices' config references
-or arrange reconnection. A later connection failure does not undo the successful
+or use [runtime reconfiguration](driver.md#runtime-device-reconfiguration) as above.
+By default the helper applies config live. The example requests `restart=True`
+because its prepare hook must stop old refresh work before saving, and its apply
+hook rebuilds cached integration clients from the committed config. Omit that
+option when the client can safely read the new values while continuing to operate;
+OAuth alone does not require a reconnect. A later connection failure does not undo the successful
 credential save. Custom storage still owns its transaction guarantees; the framework
 cannot roll back arbitrary external side effects. Existing `get()` is shallow and
 `update()` still mutates entries before saving for compatibility, so use the new
 methods when replacing credentials safely.
+
+For shared refresh coordination and safe rotated-token persistence, see the
+optional [OAuth token manager](token-management.md). Provider requests can still
+use the integration's existing library.
 
 Pending, denied, expired, cancelled, and failed attempts never call the save hook.
 Exchange/save errors require an explicit restart rather than retrying the same

@@ -606,6 +606,7 @@ class BaseSetupFlow(ABC, Generic[ConfigT]):
             self.oauth_enabled
             and self._selected_config_id is None
             and not self._oauth_exchange_complete
+            and await self.requires_oauth()
         ):
             return await self._enter_oauth()
 
@@ -631,6 +632,18 @@ class BaseSetupFlow(ABC, Generic[ConfigT]):
         return isinstance(
             getattr(self.driver, "oauth_callbacks", None), OAuthCallbackOptions
         )
+
+    async def requires_oauth(self) -> bool:
+        """Whether the current new-device branch needs authorization.
+
+        Override to inspect preliminary form data or branch selection. False
+        skips authorization without starting a listener or contacting the relay.
+        The default preserves automatic OAuth for opted-in initial/Add/Reset
+        flows. Ordinary Update still bypasses authorization; the explicit Update
+        OAuth action still enters it directly. Driver opt-in remains unchanged,
+        so base dispatcher locking and cleanup also protect local branches.
+        """
+        return True
 
     @property
     def oauth_result(self) -> OAuthCallbackResult | None:
