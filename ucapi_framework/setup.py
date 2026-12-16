@@ -812,10 +812,9 @@ class BaseSetupFlow(ABC, Generic[ConfigT]):
         Uses the configurator's label field for instructions and the link.
         """
         message = self._oauth_error or (
-            "We haven't received your sign-in response yet. "
             "Open the authorization link in a new browser window. Complete sign-in, "
-            "then use the relay page's button to send the response to this integration. "
-            "Return here promptly and click Continue."
+            "then fill out the relay form to send the response to this integration. "
+            "Once complete, return here and click Next."
         )
         if (
             not self._oauth_error

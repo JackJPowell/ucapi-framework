@@ -297,7 +297,7 @@ even though setup itself is sequential.
 | `advertised_port` | `None` | Externally mapped port; otherwise use bound port |
 | `timeout` | `600` | Positive seconds, at most 600; begins at registration |
 | `integration_name` | `Your integration` | Up to 80 printable characters; blank/None uses default |
-| `allowed_hosts` | `()` | Additional browser-facing hostname/IP aliases for Host validation |
+| `allowed_hosts` | `()` | Deprecated compatibility option; accepted but ignored |
 
 Ports 8000–9200 and 13333 are prohibited for binding and advertising. A busy fixed
 port fails clearly; the framework never silently changes it. Separate integration
@@ -316,10 +316,27 @@ It does not enable CORS or require cross-origin fetches.
 
 The integration host must be reachable from the browser. `0.0.0.0` is a bind
 address, not a browser destination. For bridge-networked containers, map the
-listener port and set `advertised_port` to the external port. Add the host's LAN IP
-or browser-facing alias to `allowed_hosts` when it differs from the listener's
-local destination address. A Remote's packaging rules and desktop/mobile browser
-local-network prompts must be checked on the real deployment.
+listener port and set `advertised_port` to the external port. The listener accepts
+arbitrary browser-facing hostnames and IP addresses, including a Host header whose
+port differs from its local port. No hostname allowlist is required. Callback
+state, ticket, and private redemption proof still validate the authorization;
+Host and forwarded headers never choose an outbound destination.
+
+A reverse proxy can terminate HTTPS and forward `/oauth/callback` to the
+integration's HTTP listener, for example `https://integration.example.com` to
+`http://docker-host:10999`. The integration needs only its existing HTTP listener,
+with no certificates or scheme selection. Forward to the host/container running
+the integration, which may differ from the Remote. The relay must also direct
+the browser to the correct external scheme and port; accepting proxy requests in
+the framework does not change how the relay constructs that URL. A Remote's
+packaging rules and desktop/mobile browser local-network prompts must be checked
+on the real deployment.
+
+The listener returns self-contained HTML success and error pages styled to match
+Remote Connect, including light/dark themes and mobile layouts. A successful
+callback confirms receipt and asks the user to return to setup and click Continue;
+provider exchange and account validation still happen in setup. Pages load no
+scripts or external assets and do not include callback credentials.
 
 Expiry closes the pending listener and offers Restart. Continue never extends
 the deadline. Receipt stops that deadline and retains the code for Continue, but

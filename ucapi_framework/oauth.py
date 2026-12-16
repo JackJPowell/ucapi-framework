@@ -11,7 +11,6 @@ import logging
 import math
 import re
 import secrets
-import socket
 import unicodedata
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -20,6 +19,8 @@ from urllib.parse import urlsplit
 
 import aiohttp
 from aiohttp import web
+
+from ._oauth_page import PAGE_CSP, render_callback_page
 
 
 OAuthStatus = Literal["pending", "received", "denied", "expired", "cancelled", "failed"]
@@ -54,8 +55,9 @@ def _port(value: int, *, ephemeral: bool = False) -> None:
 class OAuthCallbackOptions:
     """Enable OAuth during setup. All options have defaults.
 
-    ``allowed_hosts`` adds browser-facing hostnames/IPs for mapped containers or
-    aliases. Hosts never select an outbound destination. No resources are opened
+    Browser-facing hosts/ports may differ from the bind address behind a proxy.
+    ``allowed_hosts`` is retained for compatibility and no longer filters requests.
+    Hosts never select an outbound destination. No resources are opened
     until the setup flow enters authorization or calls ``start_oauth()``.
     """
 
@@ -104,10 +106,7 @@ class OAuthCallbackOptions:
                 "OAuth integration_name must be at most 80 printable characters"
             )
         object.__setattr__(self, "integration_name", label)
-        if not self.bind_host or not all(
-            isinstance(host, str) and host and not any(c in host for c in "/?#@")
-            for host in self.allowed_hosts
-        ):
+        if not self.bind_host:
             raise ValueError("Invalid OAuth listener host")
 
 
@@ -154,15 +153,6 @@ class OAuthCallbackSession:
         self._register_attempted = False
         self._started = False
         self._startup_task: asyncio.Task | None = None
-        self._hosts = {
-            "localhost",
-            "127.0.0.1",
-            "::1",
-            socket.gethostname().lower(),
-            *[host.lower().rstrip(".") for host in options.allowed_hosts],
-        }
-        if options.bind_host not in ("0.0.0.0", "::"):
-            self._hosts.add(options.bind_host.lower().rstrip("."))
 
     async def start(self) -> None:
         """Bind and register once. Partial failures release all resources."""
@@ -312,41 +302,26 @@ class OAuthCallbackSession:
                 "Could not contact the OAuth relay. Restart sign-in."
             ) from None
 
-    def _valid_host(self, request: web.Request) -> bool:
-        hosts = request.headers.getall("Host", [])
-        if len(hosts) != 1 or any(c.isspace() or c in "/?#@" for c in hosts[0]):
-            return False
-        try:
-            host = urlsplit("//" + hosts[0])
-            if (
-                host.username is not None
-                or host.password is not None
-                or host.path
-                or host.query
-                or host.fragment
-            ):
-                return False
-            if host.port != (self.options.advertised_port or self.port):
-                return False
-            local = (
-                request.transport.get_extra_info("sockname")
-                if request.transport
-                else None
-            )
-            allowed = self._hosts | ({local[0].lower()} if local else set())
-            return bool(host.hostname and host.hostname.lower().rstrip(".") in allowed)
-        except ValueError:
-            return False
+    def _browser_response(
+        self, title: str, message: str, *, status: int = 200, received: bool = False
+    ) -> web.Response:
+        return web.Response(
+            status=status,
+            text=render_callback_page(
+                self.options.integration_name, title, message, received=received
+            ),
+            content_type="text/html",
+            headers={
+                "Cache-Control": "no-store",
+                "Referrer-Policy": "no-referrer",
+                "Content-Security-Policy": PAGE_CSP,
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
 
     async def _callback(self, request: web.Request) -> web.StreamResponse:
-        headers = {
-            "Cache-Control": "no-store",
-            "Referrer-Policy": "no-referrer",
-            "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'",
-        }
         if (
             len(request.raw_path) > 2048
-            or not self._valid_host(request)
             or set(request.query) != {"state", "ticket"}
             or any(len(request.query.getall(key)) != 1 for key in ("state", "ticket"))
             or any(
@@ -354,15 +329,17 @@ class OAuthCallbackSession:
             )
             or not secrets.compare_digest(request.query["state"], self.state)
         ):
-            return web.Response(
-                status=400, text="Invalid authorization callback.", headers=headers
+            return self._browser_response(
+                "Invalid authorization callback",
+                "Return to integration setup and restart sign-in using the latest authorization link.",
+                status=400,
             )
         async with self._redeem_lock:
             if not self._started or self.status != "pending":
-                return web.Response(
+                return self._browser_response(
+                    "Authorization already handled or expired",
+                    "Return to setup to check whether sign-in was received. If it has expired, restart sign-in.",
                     status=410,
-                    text="Authorization already handled or expired. Return to setup.",
-                    headers=headers,
                 )
             try:
                 data = await self._request(
@@ -389,25 +366,31 @@ class OAuthCallbackSession:
                 )
                 self.status = "received" if self.result.code is not None else "denied"
                 message = (
-                    "Sign-in received. Return to integration setup and click Continue."
+                    "Return to integration setup and click Continue."
                     if self.status == "received"
-                    else "Authorization was denied. Return to integration setup to restart sign-in."
+                    else "Return to integration setup to restart sign-in."
+                )
+                title = (
+                    "Sign-in received"
+                    if self.status == "received"
+                    else "Authorization was denied"
                 )
             except OAuthCallbackError as exc:
                 if isinstance(exc, _RelayResponseError) and exc.status == 403:
-                    return web.Response(
+                    return self._browser_response(
+                        "Invalid authorization ticket",
+                        "Return to integration setup and restart sign-in.",
                         status=403,
-                        text="Invalid authorization ticket.",
-                        headers=headers,
                     )
                 if self.status == "pending":
                     self.status = "failed"
-                message = "Could not receive sign-in. Return to integration setup and restart sign-in."
+                title = "Could not receive sign-in"
+                message = "Return to integration setup and restart sign-in."
             self._done.set()
             if self._timer is not None:
                 self._timer.cancel()
-            response = web.Response(
-                text=message, content_type="text/html", headers=headers
+            response = self._browser_response(
+                title, message, received=self.status == "received"
             )
             try:
                 await response.prepare(request)

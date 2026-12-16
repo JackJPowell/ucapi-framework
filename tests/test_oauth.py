@@ -220,7 +220,6 @@ async def callback(session, *, query=None, headers=None, method="GET"):
         {"relay_url": "https://relay.test:bad"},
         {"integration_name": "x" * 81},
         {"integration_name": "name\n"},
-        {"allowed_hosts": ("evil/path",)},
     ],
 )
 def test_options_reject_invalid_values(kwargs):
@@ -251,6 +250,12 @@ async def test_registration_callback_and_result_survive_close(session, relay, ca
     assert len(relay.registrations) == 1
     status, page, headers = await callback(session)
     assert status == 200 and "Sign-in received" in page
+    assert (
+        page.startswith("<!doctype html>")
+        and "Return to integration setup and click Continue." in page
+    )
+    assert headers["Content-Type"].startswith("text/html")
+    assert relay.code not in page and session.state not in page and _TICKET not in page
     assert headers["Cache-Control"] == "no-store"
     assert "Access-Control-Allow-Origin" not in headers
     await session.close()
@@ -295,20 +300,39 @@ async def test_wrong_ticket_then_valid_callback(session, relay):
     assert session.status == "received"
 
 
-async def test_host_and_method_validation(session, relay):
-    assert (await callback(session, headers={"Host": f"evil.test:{session.port}"}))[
-        0
-    ] == 400
-    assert (await callback(session, headers={"Host": "127.0.0.1:1"}))[0] == 400
-    assert (
-        await callback(session, headers={"Host": f"user@127.0.0.1:{session.port}"})
-    )[0] == 400
+async def test_callback_method_validation(session, relay):
     assert (await callback(session, method="POST"))[0] == 405
-    assert (await callback(session, headers={"Host": f"@127.0.0.1:{session.port}"}))[
-        0
-    ] == 400
     assert (await callback(session, method="HEAD"))[0] == 405
     assert not relay.redemptions
+
+
+@pytest.mark.parametrize(
+    "host",
+    [
+        "integrations.example.test",
+        "integrations.example.test:443",
+        "integrations.example.test:8443",
+        "10.0.0.10:443",
+        "[fd00::10]:443",
+    ],
+)
+async def test_proxy_host_and_external_port_do_not_filter_valid_callbacks(
+    session, relay, host
+):
+    status, page, _ = await callback(
+        session, headers={"Host": host, "X-Forwarded-Proto": "https"}
+    )
+    assert status == 200 and "Sign-in received" in page
+    assert session.status == "received" and len(relay.redemptions) == 1
+
+
+async def test_proxy_headers_do_not_bypass_state_validation(session, relay):
+    status, _, _ = await callback(
+        session,
+        headers={"Host": "custom.example.test:443"},
+        query={"state": "x" * 43, "ticket": _TICKET},
+    )
+    assert status == 400 and session.status == "pending" and not relay.redemptions
 
 
 async def test_mapped_host_and_advertised_port(relay):
@@ -323,10 +347,30 @@ async def test_mapped_host_and_advertised_port(relay):
     try:
         await session.start()
         assert relay.registrations[-1]["callback_port"] == 12345
-        assert (await callback(session))[0] == 400
         assert (await callback(session, headers={"Host": "remote.local:12345"}))[
             0
         ] == 200
+    finally:
+        await session.close()
+
+
+async def test_proxy_uses_default_registration_and_local_http_listener(relay):
+    options = OAuthCallbackOptions(
+        relay_url=relay.origin,
+        bind_host="127.0.0.1",
+        port=0,
+        allowed_hosts=("old-alias.local",),
+    )
+    session = OAuthCallbackSession(options)
+    try:
+        await session.start()
+        assert relay.registrations[-1]["callback_port"] == session.port
+        assert relay.registrations[-1]["callback_scheme"] == "http"
+        # Legacy allowed_hosts is accepted for compatibility, not used to filter.
+        status, _, _ = await callback(
+            session, headers={"Host": "new-proxy.example.test"}
+        )
+        assert status == 200 and session.status == "received"
     finally:
         await session.close()
 

@@ -1,8 +1,14 @@
 # Changelog
 
-## v1.13.0-beta.6
+## v1.13.0-beta.7
 
 ### Added
+
+- OAuth callback success and error pages styled to match Remote Connect, with
+  responsive layouts, dark mode, and instructions to return to setup.
+- OAuth listeners accept arbitrary browser-facing hostnames and ports for direct
+  LAN access and reverse proxies. `allowed_hosts` remains accepted for compatibility
+  but is ignored; state, ticket, and redemption-proof validation remain in place.
 
 - Simplified OAuth setup around the Remote's single sequential flow: explicit
   phases replace setup ownership, generation tracking, setup locks, and redundant
