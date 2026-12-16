@@ -1,5 +1,17 @@
 # Changelog
 
+## v1.13.0-beta.10
+
+### Changed
+
+- Clarified OAuth callback pages and setup instructions to direct users back to
+  the web configurator and click Next to finish setup.
+
+### Fixed
+
+- Updated OAuth callback tests to allow wording changes while verifying the HTML
+  response and Next instruction.
+
 ## v1.13.0-beta.8
 
 ### Added
