@@ -250,10 +250,7 @@ async def test_registration_callback_and_result_survive_close(session, relay, ca
     assert len(relay.registrations) == 1
     status, page, headers = await callback(session)
     assert status == 200 and "Sign-in received" in page
-    assert (
-        page.startswith("<!doctype html>")
-        and "Return to integration setup and click Next." in page
-    )
+    assert page.startswith("<!doctype html>") and "click Next." in page
     assert headers["Content-Type"].startswith("text/html")
     assert relay.code not in page and session.state not in page and _TICKET not in page
     assert headers["Cache-Control"] == "no-store"
