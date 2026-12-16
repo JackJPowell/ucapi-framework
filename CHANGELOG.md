@@ -1,6 +1,6 @@
 # Changelog
 
-## v1.13.0-beta.7
+## v1.13.0-beta.8
 
 ### Added
 

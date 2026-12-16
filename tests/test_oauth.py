@@ -886,7 +886,8 @@ async def test_default_setup_defers_listener_and_reuses_pending_screen(flow, rel
     session = flow.oauth_session
     for _ in range(2):
         screen = await flow.handle_driver_setup(user(oauth_action="continue"))
-        assert "haven't received" in str(screen)
+        assert flow._setup_step == SetupSteps.OAUTH
+        assert session is not None and session.status == "pending"
         assert any(setting["id"] == "oauth_link" for setting in screen.settings)
         assert screen.settings[-1]["field"]["dropdown"]["value"] == "continue"
     assert flow.oauth_session is session and len(relay.registrations) == 1
