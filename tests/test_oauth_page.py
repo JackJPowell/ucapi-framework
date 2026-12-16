@@ -73,7 +73,7 @@ def test_browser_responses_are_html_with_existing_security_headers(status):
     session = OAuthCallbackSession(OAuthCallbackOptions(integration_name="Daikin"))
     response = session._browser_response(
         "Sign-in received",
-        "Return to integration setup and click Continue.",
+        "Return to integration setup and click Next.",
         status=status,
         received=status == 200,
     )

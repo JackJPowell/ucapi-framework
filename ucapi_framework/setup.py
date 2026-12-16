@@ -821,7 +821,7 @@ class BaseSetupFlow(ABC, Generic[ConfigT]):
             and self.oauth_session
             and self.oauth_session.status == "received"
         ):
-            message = "Sign-in received. Click Continue to validate and finish setup."
+            message = "Sign-in received. Click Next to validate and finish setup."
         if (
             not self._oauth_error
             and self.oauth_session

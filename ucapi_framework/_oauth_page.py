@@ -85,14 +85,14 @@ def render_callback_page(
     integration_name: str | None, title: str, message: str, *, received: bool = False
 ) -> str:
     """Render safe text only. Never pass callback URLs or provider payloads here."""
-    heading = "One last step" if received else "Check your sign-in"
+    heading = "Authentication Complete" if received else "Check your sign-in"
     intro = (
-        "Finish this connection in integration setup."
+        "Return to the web configurator to finish setup."
         if received
-        else "Return to integration setup to continue."
+        else "Return to the web configurator to continue."
     )
     note = (
-        "Your integration will validate your account and finish setup after you click Continue."
+        "Your integration will validate your account and finish setup after you click Next."
         if received
         else "If you need to try again, start a fresh sign-in from integration setup."
     )

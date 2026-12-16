@@ -334,7 +334,7 @@ on the real deployment.
 
 The listener returns self-contained HTML success and error pages styled to match
 Remote Connect, including light/dark themes and mobile layouts. A successful
-callback confirms receipt and asks the user to return to setup and click Continue;
+callback confirms receipt and asks the user to return to setup and click Next;
 provider exchange and account validation still happen in setup. Pages load no
 scripts or external assets and do not include callback credentials.
 

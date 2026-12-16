@@ -366,9 +366,9 @@ class OAuthCallbackSession:
                 )
                 self.status = "received" if self.result.code is not None else "denied"
                 message = (
-                    "Return to integration setup and click Continue."
+                    "Return to the web configurator setup and click Next."
                     if self.status == "received"
-                    else "Return to integration setup to restart sign-in."
+                    else "Return to the web configurator setup to restart the sign-in process."
                 )
                 title = (
                     "Sign-in received"
