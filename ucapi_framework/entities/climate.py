@@ -119,9 +119,9 @@ class ClimateEntity(CommandDispatchMixin, climate.Climate, Entity):
         :param value: New state value (OFF, HEAT, COOL, HEAT_COOL, FAN, AUTO)
         :param update: If True, call entity.update() to push changes to Remote (default: True)
         """
-        self.attributes[climate.Attributes.STATE] = value
-        if update:
-            self.update(self.attributes)
+        attributes: dict[str, Any] = {}
+        attributes[climate.Attributes.STATE] = value
+        self._set_attributes(attributes, update=update)
 
     def set_current_temperature(
         self, value: float | None, *, update: bool = False
@@ -132,9 +132,9 @@ class ClimateEntity(CommandDispatchMixin, climate.Climate, Entity):
         :param value: Current temperature value
         :param update: If True, call entity.update() to push changes to Remote (default: True)
         """
-        self.attributes[climate.Attributes.CURRENT_TEMPERATURE] = value
-        if update:
-            self.update(self.attributes)
+        attributes: dict[str, Any] = {}
+        attributes[climate.Attributes.CURRENT_TEMPERATURE] = value
+        self._set_attributes(attributes, update=update)
 
     def set_target_temperature(
         self, value: float | None, *, update: bool = False
@@ -145,9 +145,9 @@ class ClimateEntity(CommandDispatchMixin, climate.Climate, Entity):
         :param value: Target temperature value
         :param update: If True, call entity.update() to push changes to Remote (default: True)
         """
-        self.attributes[climate.Attributes.TARGET_TEMPERATURE] = value
-        if update:
-            self.update(self.attributes)
+        attributes: dict[str, Any] = {}
+        attributes[climate.Attributes.TARGET_TEMPERATURE] = value
+        self._set_attributes(attributes, update=update)
 
     def set_target_temperature_high(
         self, value: float | None, *, update: bool = False
@@ -158,9 +158,9 @@ class ClimateEntity(CommandDispatchMixin, climate.Climate, Entity):
         :param value: High target temperature value
         :param update: If True, call entity.update() to push changes to Remote (default: True)
         """
-        self.attributes[climate.Attributes.TARGET_TEMPERATURE_HIGH] = value
-        if update:
-            self.update(self.attributes)
+        attributes: dict[str, Any] = {}
+        attributes[climate.Attributes.TARGET_TEMPERATURE_HIGH] = value
+        self._set_attributes(attributes, update=update)
 
     def set_target_temperature_low(
         self, value: float | None, *, update: bool = False
@@ -171,9 +171,9 @@ class ClimateEntity(CommandDispatchMixin, climate.Climate, Entity):
         :param value: Low target temperature value
         :param update: If True, call entity.update() to push changes to Remote (default: True)
         """
-        self.attributes[climate.Attributes.TARGET_TEMPERATURE_LOW] = value
-        if update:
-            self.update(self.attributes)
+        attributes: dict[str, Any] = {}
+        attributes[climate.Attributes.TARGET_TEMPERATURE_LOW] = value
+        self._set_attributes(attributes, update=update)
 
     def set_fan_mode(self, value: str | None, *, update: bool = False) -> None:
         """
@@ -182,9 +182,9 @@ class ClimateEntity(CommandDispatchMixin, climate.Climate, Entity):
         :param value: Fan mode string
         :param update: If True, call entity.update() to push changes to Remote (default: True)
         """
-        self.attributes[climate.Attributes.FAN_MODE] = value
-        if update:
-            self.update(self.attributes)
+        attributes: dict[str, Any] = {}
+        attributes[climate.Attributes.FAN_MODE] = value
+        self._set_attributes(attributes, update=update)
 
     # ========================================================================
     # Bulk Update Helper
@@ -214,24 +214,22 @@ class ClimateEntity(CommandDispatchMixin, climate.Climate, Entity):
         :param fan_mode: Fan mode string
         :param update: If True, call entity.update() once after all changes (default: True)
         """
+        attributes: dict[str, Any] = {}
         if state is not None:
-            self.attributes[climate.Attributes.STATE] = state
+            attributes[climate.Attributes.STATE] = state
         if current_temperature is not None:
-            self.attributes[climate.Attributes.CURRENT_TEMPERATURE] = (
-                current_temperature
-            )
+            attributes[climate.Attributes.CURRENT_TEMPERATURE] = current_temperature
         if target_temperature is not None:
-            self.attributes[climate.Attributes.TARGET_TEMPERATURE] = target_temperature
+            attributes[climate.Attributes.TARGET_TEMPERATURE] = target_temperature
         if target_temperature_high is not None:
-            self.attributes[climate.Attributes.TARGET_TEMPERATURE_HIGH] = (
+            attributes[climate.Attributes.TARGET_TEMPERATURE_HIGH] = (
                 target_temperature_high
             )
         if target_temperature_low is not None:
-            self.attributes[climate.Attributes.TARGET_TEMPERATURE_LOW] = (
+            attributes[climate.Attributes.TARGET_TEMPERATURE_LOW] = (
                 target_temperature_low
             )
         if fan_mode is not None:
-            self.attributes[climate.Attributes.FAN_MODE] = fan_mode
+            attributes[climate.Attributes.FAN_MODE] = fan_mode
 
-        if update:
-            self.update(self.attributes)
+        self._set_attributes(attributes, update=update)

@@ -181,9 +181,9 @@ class MediaPlayerEntity(CommandDispatchMixin, media_player.MediaPlayer, Entity):
         :param value: New state value
         :param update: If True, call entity.update() to push changes to Remote (default: True)
         """
-        self.attributes[media_player.Attributes.STATE] = value
-        if update:
-            self.update(self.attributes)
+        attributes: dict[str, Any] = {}
+        attributes[media_player.Attributes.STATE] = value
+        self._set_attributes(attributes, update=update)
 
     def set_volume(self, value: int | None, *, update: bool = False) -> None:
         """
@@ -192,9 +192,9 @@ class MediaPlayerEntity(CommandDispatchMixin, media_player.MediaPlayer, Entity):
         :param value: Volume level (0-100)
         :param update: If True, call entity.update() to push changes to Remote (default: True)
         """
-        self.attributes[media_player.Attributes.VOLUME] = value
-        if update:
-            self.update(self.attributes)
+        attributes: dict[str, Any] = {}
+        attributes[media_player.Attributes.VOLUME] = value
+        self._set_attributes(attributes, update=update)
 
     def set_muted(self, value: bool | None, *, update: bool = False) -> None:
         """
@@ -203,9 +203,9 @@ class MediaPlayerEntity(CommandDispatchMixin, media_player.MediaPlayer, Entity):
         :param value: Mute status
         :param update: If True, call entity.update() to push changes to Remote (default: True)
         """
-        self.attributes[media_player.Attributes.MUTED] = value
-        if update:
-            self.update(self.attributes)
+        attributes: dict[str, Any] = {}
+        attributes[media_player.Attributes.MUTED] = value
+        self._set_attributes(attributes, update=update)
 
     def set_media_duration(self, value: int | None, *, update: bool = False) -> None:
         """
@@ -214,9 +214,9 @@ class MediaPlayerEntity(CommandDispatchMixin, media_player.MediaPlayer, Entity):
         :param value: Duration in seconds
         :param update: If True, call entity.update() to push changes to Remote (default: True)
         """
-        self.attributes[media_player.Attributes.MEDIA_DURATION] = value
-        if update:
-            self.update(self.attributes)
+        attributes: dict[str, Any] = {}
+        attributes[media_player.Attributes.MEDIA_DURATION] = value
+        self._set_attributes(attributes, update=update)
 
     def set_media_position(self, value: int | None, *, update: bool = False) -> None:
         """
@@ -225,9 +225,9 @@ class MediaPlayerEntity(CommandDispatchMixin, media_player.MediaPlayer, Entity):
         :param value: Position in seconds
         :param update: If True, call entity.update() to push changes to Remote (default: True)
         """
-        self.attributes[media_player.Attributes.MEDIA_POSITION] = value
-        if update:
-            self.update(self.attributes)
+        attributes: dict[str, Any] = {}
+        attributes[media_player.Attributes.MEDIA_POSITION] = value
+        self._set_attributes(attributes, update=update)
 
     def set_media_position_updated_at(
         self, value: str | None, *, update: bool = False
@@ -238,9 +238,9 @@ class MediaPlayerEntity(CommandDispatchMixin, media_player.MediaPlayer, Entity):
         :param value: Timestamp string
         :param update: If True, call entity.update() to push changes to Remote (default: True)
         """
-        self.attributes[media_player.Attributes.MEDIA_POSITION_UPDATED_AT] = value
-        if update:
-            self.update(self.attributes)
+        attributes: dict[str, Any] = {}
+        attributes[media_player.Attributes.MEDIA_POSITION_UPDATED_AT] = value
+        self._set_attributes(attributes, update=update)
 
     def set_media_type(self, value: str | None, *, update: bool = False) -> None:
         """
@@ -249,9 +249,9 @@ class MediaPlayerEntity(CommandDispatchMixin, media_player.MediaPlayer, Entity):
         :param value: Media type (e.g., 'music', 'video')
         :param update: If True, call entity.update() to push changes to Remote (default: True)
         """
-        self.attributes[media_player.Attributes.MEDIA_TYPE] = value
-        if update:
-            self.update(self.attributes)
+        attributes: dict[str, Any] = {}
+        attributes[media_player.Attributes.MEDIA_TYPE] = value
+        self._set_attributes(attributes, update=update)
 
     def set_media_image_url(self, value: str | None, *, update: bool = False) -> None:
         """
@@ -260,9 +260,9 @@ class MediaPlayerEntity(CommandDispatchMixin, media_player.MediaPlayer, Entity):
         :param value: URL of media artwork/thumbnail
         :param update: If True, call entity.update() to push changes to Remote (default: True)
         """
-        self.attributes[media_player.Attributes.MEDIA_IMAGE_URL] = value
-        if update:
-            self.update(self.attributes)
+        attributes: dict[str, Any] = {}
+        attributes[media_player.Attributes.MEDIA_IMAGE_URL] = value
+        self._set_attributes(attributes, update=update)
 
     def set_media_title(self, value: str | None, *, update: bool = False) -> None:
         """
@@ -271,9 +271,9 @@ class MediaPlayerEntity(CommandDispatchMixin, media_player.MediaPlayer, Entity):
         :param value: Media title
         :param update: If True, call entity.update() to push changes to Remote (default: True)
         """
-        self.attributes[media_player.Attributes.MEDIA_TITLE] = value
-        if update:
-            self.update(self.attributes)
+        attributes: dict[str, Any] = {}
+        attributes[media_player.Attributes.MEDIA_TITLE] = value
+        self._set_attributes(attributes, update=update)
 
     def set_media_artist(self, value: str | None, *, update: bool = False) -> None:
         """
@@ -282,9 +282,9 @@ class MediaPlayerEntity(CommandDispatchMixin, media_player.MediaPlayer, Entity):
         :param value: Artist name
         :param update: If True, call entity.update() to push changes to Remote (default: True)
         """
-        self.attributes[media_player.Attributes.MEDIA_ARTIST] = value
-        if update:
-            self.update(self.attributes)
+        attributes: dict[str, Any] = {}
+        attributes[media_player.Attributes.MEDIA_ARTIST] = value
+        self._set_attributes(attributes, update=update)
 
     def set_media_album(self, value: str | None, *, update: bool = False) -> None:
         """
@@ -293,9 +293,9 @@ class MediaPlayerEntity(CommandDispatchMixin, media_player.MediaPlayer, Entity):
         :param value: Album name
         :param update: If True, call entity.update() to push changes to Remote (default: True)
         """
-        self.attributes[media_player.Attributes.MEDIA_ALBUM] = value
-        if update:
-            self.update(self.attributes)
+        attributes: dict[str, Any] = {}
+        attributes[media_player.Attributes.MEDIA_ALBUM] = value
+        self._set_attributes(attributes, update=update)
 
     def set_repeat(
         self, value: media_player.RepeatMode | None, *, update: bool = False
@@ -306,9 +306,9 @@ class MediaPlayerEntity(CommandDispatchMixin, media_player.MediaPlayer, Entity):
         :param value: Repeat mode
         :param update: If True, call entity.update() to push changes to Remote (default: True)
         """
-        self.attributes[media_player.Attributes.REPEAT] = value
-        if update:
-            self.update(self.attributes)
+        attributes: dict[str, Any] = {}
+        attributes[media_player.Attributes.REPEAT] = value
+        self._set_attributes(attributes, update=update)
 
     def set_shuffle(self, value: bool | None, *, update: bool = False) -> None:
         """
@@ -317,9 +317,9 @@ class MediaPlayerEntity(CommandDispatchMixin, media_player.MediaPlayer, Entity):
         :param value: Shuffle status
         :param update: If True, call entity.update() to push changes to Remote (default: True)
         """
-        self.attributes[media_player.Attributes.SHUFFLE] = value
-        if update:
-            self.update(self.attributes)
+        attributes: dict[str, Any] = {}
+        attributes[media_player.Attributes.SHUFFLE] = value
+        self._set_attributes(attributes, update=update)
 
     def set_source(self, value: str | None, *, update: bool = False) -> None:
         """
@@ -328,9 +328,9 @@ class MediaPlayerEntity(CommandDispatchMixin, media_player.MediaPlayer, Entity):
         :param value: Source name
         :param update: If True, call entity.update() to push changes to Remote (default: True)
         """
-        self.attributes[media_player.Attributes.SOURCE] = value
-        if update:
-            self.update(self.attributes)
+        attributes: dict[str, Any] = {}
+        attributes[media_player.Attributes.SOURCE] = value
+        self._set_attributes(attributes, update=update)
 
     def set_source_list(self, value: list[str] | None, *, update: bool = False) -> None:
         """
@@ -339,9 +339,9 @@ class MediaPlayerEntity(CommandDispatchMixin, media_player.MediaPlayer, Entity):
         :param value: List of source names
         :param update: If True, call entity.update() to push changes to Remote (default: True)
         """
-        self.attributes[media_player.Attributes.SOURCE_LIST] = value
-        if update:
-            self.update(self.attributes)
+        attributes: dict[str, Any] = {}
+        attributes[media_player.Attributes.SOURCE_LIST] = value
+        self._set_attributes(attributes, update=update)
 
     def set_sound_mode(self, value: str | None, *, update: bool = False) -> None:
         """
@@ -350,9 +350,9 @@ class MediaPlayerEntity(CommandDispatchMixin, media_player.MediaPlayer, Entity):
         :param value: Sound mode name
         :param update: If True, call entity.update() to push changes to Remote (default: True)
         """
-        self.attributes[media_player.Attributes.SOUND_MODE] = value
-        if update:
-            self.update(self.attributes)
+        attributes: dict[str, Any] = {}
+        attributes[media_player.Attributes.SOUND_MODE] = value
+        self._set_attributes(attributes, update=update)
 
     def set_sound_mode_list(
         self, value: list[str] | None, *, update: bool = False
@@ -363,9 +363,9 @@ class MediaPlayerEntity(CommandDispatchMixin, media_player.MediaPlayer, Entity):
         :param value: List of sound mode names
         :param update: If True, call entity.update() to push changes to Remote (default: True)
         """
-        self.attributes[media_player.Attributes.SOUND_MODE_LIST] = value
-        if update:
-            self.update(self.attributes)
+        attributes: dict[str, Any] = {}
+        attributes[media_player.Attributes.SOUND_MODE_LIST] = value
+        self._set_attributes(attributes, update=update)
 
     # ========================================================================
     # Bulk Update Helper
@@ -431,59 +431,59 @@ class MediaPlayerEntity(CommandDispatchMixin, media_player.MediaPlayer, Entity):
         :param update: If True, call entity.update() once after setting all attributes (default: True)
         """
         # Update attributes dict with non-None values
+        attributes: dict[str, Any] = {}
         if state is not None:
-            self.attributes[media_player.Attributes.STATE] = state
+            attributes[media_player.Attributes.STATE] = state
 
         if volume is not None:
-            self.attributes[media_player.Attributes.VOLUME] = volume
+            attributes[media_player.Attributes.VOLUME] = volume
 
         if muted is not None:
-            self.attributes[media_player.Attributes.MUTED] = muted
+            attributes[media_player.Attributes.MUTED] = muted
 
         if media_duration is not None:
-            self.attributes[media_player.Attributes.MEDIA_DURATION] = media_duration
+            attributes[media_player.Attributes.MEDIA_DURATION] = media_duration
 
         if media_position is not None:
-            self.attributes[media_player.Attributes.MEDIA_POSITION] = media_position
+            attributes[media_player.Attributes.MEDIA_POSITION] = media_position
 
         if media_position_updated_at is not None:
-            self.attributes[media_player.Attributes.MEDIA_POSITION_UPDATED_AT] = (
+            attributes[media_player.Attributes.MEDIA_POSITION_UPDATED_AT] = (
                 media_position_updated_at
             )
 
         if media_type is not None:
-            self.attributes[media_player.Attributes.MEDIA_TYPE] = media_type
+            attributes[media_player.Attributes.MEDIA_TYPE] = media_type
 
         if media_image_url is not None:
-            self.attributes[media_player.Attributes.MEDIA_IMAGE_URL] = media_image_url
+            attributes[media_player.Attributes.MEDIA_IMAGE_URL] = media_image_url
 
         if media_title is not None:
-            self.attributes[media_player.Attributes.MEDIA_TITLE] = media_title
+            attributes[media_player.Attributes.MEDIA_TITLE] = media_title
 
         if media_artist is not None:
-            self.attributes[media_player.Attributes.MEDIA_ARTIST] = media_artist
+            attributes[media_player.Attributes.MEDIA_ARTIST] = media_artist
 
         if media_album is not None:
-            self.attributes[media_player.Attributes.MEDIA_ALBUM] = media_album
+            attributes[media_player.Attributes.MEDIA_ALBUM] = media_album
 
         if repeat is not None:
-            self.attributes[media_player.Attributes.REPEAT] = repeat
+            attributes[media_player.Attributes.REPEAT] = repeat
 
         if shuffle is not None:
-            self.attributes[media_player.Attributes.SHUFFLE] = shuffle
+            attributes[media_player.Attributes.SHUFFLE] = shuffle
 
         if source is not None:
-            self.attributes[media_player.Attributes.SOURCE] = source
+            attributes[media_player.Attributes.SOURCE] = source
 
         if source_list is not None:
-            self.attributes[media_player.Attributes.SOURCE_LIST] = source_list
+            attributes[media_player.Attributes.SOURCE_LIST] = source_list
 
         if sound_mode is not None:
-            self.attributes[media_player.Attributes.SOUND_MODE] = sound_mode
+            attributes[media_player.Attributes.SOUND_MODE] = sound_mode
 
         if sound_mode_list is not None:
-            self.attributes[media_player.Attributes.SOUND_MODE_LIST] = sound_mode_list
+            attributes[media_player.Attributes.SOUND_MODE_LIST] = sound_mode_list
 
         # Trigger update if requested
-        if update:
-            self.update(self.attributes)
+        self._set_attributes(attributes, update=update)

@@ -102,9 +102,9 @@ class SensorEntity(sensor.Sensor, Entity):
         :param value: New state value (ON, UNAVAILABLE, UNKNOWN)
         :param update: If True, call entity.update() to push changes to Remote (default: True)
         """
-        self.attributes[sensor.Attributes.STATE] = value
-        if update:
-            self.update(self.attributes)
+        attributes: dict[str, Any] = {}
+        attributes[sensor.Attributes.STATE] = value
+        self._set_attributes(attributes, update=update)
 
     def set_value(
         self, value: float | int | str | None, *, update: bool = False
@@ -115,9 +115,9 @@ class SensorEntity(sensor.Sensor, Entity):
         :param value: Native numeric value or string; dates and timestamps stay unformatted.
         :param update: If True, call entity.update() to push changes to Remote (default: True)
         """
-        self.attributes[sensor.Attributes.VALUE] = value
-        if update:
-            self.update(self.attributes)
+        attributes: dict[str, Any] = {}
+        attributes[sensor.Attributes.VALUE] = value
+        self._set_attributes(attributes, update=update)
 
     def set_unit(self, value: str | None, *, update: bool = False) -> None:
         """
@@ -126,9 +126,9 @@ class SensorEntity(sensor.Sensor, Entity):
         :param value: Unit string (e.g., "°C", "%", "W")
         :param update: If True, call entity.update() to push changes to Remote (default: True)
         """
-        self.attributes[sensor.Attributes.UNIT] = value
-        if update:
-            self.update(self.attributes)
+        attributes: dict[str, Any] = {}
+        attributes[sensor.Attributes.UNIT] = value
+        self._set_attributes(attributes, update=update)
 
     # ========================================================================
     # Bulk Update Helper
@@ -152,12 +152,12 @@ class SensorEntity(sensor.Sensor, Entity):
         :param unit: Unit of measurement
         :param update: If True, call entity.update() once after all changes (default: True)
         """
+        attributes: dict[str, Any] = {}
         if state is not None:
-            self.attributes[sensor.Attributes.STATE] = state
+            attributes[sensor.Attributes.STATE] = state
         if value is not None:
-            self.attributes[sensor.Attributes.VALUE] = value
+            attributes[sensor.Attributes.VALUE] = value
         if unit is not None:
-            self.attributes[sensor.Attributes.UNIT] = unit
+            attributes[sensor.Attributes.UNIT] = unit
 
-        if update:
-            self.update(self.attributes)
+        self._set_attributes(attributes, update=update)

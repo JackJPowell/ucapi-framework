@@ -95,6 +95,6 @@ class SwitchEntity(CommandDispatchMixin, switch.Switch, Entity):
         :param value: New state value (ON, OFF, UNAVAILABLE, UNKNOWN)
         :param update: If True, call entity.update() to push changes to Remote (default: True)
         """
-        self.attributes[switch.Attributes.STATE] = value
-        if update:
-            self.update(self.attributes)
+        attributes: dict[str, Any] = {}
+        attributes[switch.Attributes.STATE] = value
+        self._set_attributes(attributes, update=update)

@@ -161,6 +161,7 @@ class Entity(ABC):
         self._entity_id: str | None = None
 
     _api: IntegrationAPI
+    attributes: dict[str, Any]
 
     @property
     def _framework_entity_id(self) -> str:
@@ -210,9 +211,48 @@ class Entity(ABC):
             if not attributes:
                 return
 
+        attributes = self._complete_attribute_pairs(attributes, update)
         self._api.configured_entities.update_attributes(
             self._framework_entity_id, attributes
         )
+
+    def _set_attributes(self, attributes: dict[str, Any], *, update: bool) -> None:
+        """Publish setter changes before mutating a possibly shared store object."""
+        pending = {**self.attributes, **attributes}
+        if update:
+            self.update(pending)
+        self.attributes.update(attributes)
+
+    def _complete_attribute_pairs(
+        self, changed: dict[str, Any], update: dict[str, Any]
+    ) -> dict[str, Any]:
+        """Keep related attributes together after filtering unchanged values."""
+        # Never mutate the caller's dict, including when force=True.
+        changed = dict(changed)
+        configured = self._api.configured_entities.get(self._framework_entity_id)
+        current = configured.attributes if configured is not None else {}
+        current = current or {}
+
+        if isinstance(self, sensor.Sensor) and sensor.Attributes.UNIT in changed:
+            value = update.get(
+                sensor.Attributes.VALUE, current.get(sensor.Attributes.VALUE)
+            )
+            if value is not None:
+                changed.setdefault(sensor.Attributes.VALUE, value)
+
+        if isinstance(self, media_player.MediaPlayer):
+            position = media_player.Attributes.MEDIA_POSITION
+            timestamp = media_player.Attributes.MEDIA_POSITION_UPDATED_AT
+            if timestamp in changed and position not in changed:
+                value = update.get(position, current.get(position))
+                if value is not None:
+                    changed[position] = value
+            if position in changed and timestamp in update:
+                # Only use a timestamp supplied with this reading. Reusing the
+                # stored timestamp for a new position would give it an old age.
+                changed.setdefault(timestamp, update[timestamp])
+
+        return changed
 
     def update(
         self, attributes: EntityAttributes | dict[str, Any], *, force: bool = False
