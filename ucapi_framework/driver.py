@@ -336,7 +336,10 @@ class BaseIntegrationDriver(Generic[DeviceT, ConfigT]):
     async def _shutdown(self) -> None:
         try:
             if self._oauth_setup_flow is not None:
-                await self._oauth_setup_flow._finish_oauth_setup()
+                try:
+                    await self._oauth_setup_flow._finish_oauth_setup()
+                except Exception:
+                    _LOG.exception("Failed to clean up OAuth setup during shutdown")
             async with self._remote_lifecycle_lock:
                 await self._suspend_subscriptions()
                 if self._command_dispatcher is not None:
@@ -683,8 +686,7 @@ class BaseIntegrationDriver(Generic[DeviceT, ConfigT]):
             if self._shutting_down:
                 return
             await self._suspend_subscriptions()
-            for device in list(self._device_instances.values()):
-                await device.disconnect()
+            await self._disconnect_devices()
 
     async def on_r2_enter_standby(self) -> None:
         """
@@ -698,8 +700,15 @@ class BaseIntegrationDriver(Generic[DeviceT, ConfigT]):
             if self._shutting_down:
                 return
             await self._suspend_subscriptions()
-            for device in list(self._device_instances.values()):
+            await self._disconnect_devices()
+
+    async def _disconnect_devices(self) -> None:
+        """A failed transport close must not skip the other devices."""
+        for device in list(self._device_instances.values()):
+            try:
                 await device.disconnect()
+            except Exception:
+                _LOG.exception("Failed to disconnect device %s", device.identifier)
 
     async def on_r2_exit_standby(self) -> None:
         """
@@ -1464,6 +1473,12 @@ class BaseIntegrationDriver(Generic[DeviceT, ConfigT]):
         _LOG.debug("Connecting to device %s", device_id)
         if not await self._connect_device(device):
             _LOG.error("Failed to connect to device %s", device_id)
+            return False
+
+        if (
+            self._subscriptions_suspended
+            or self._device_instances.get(device_id) is not device
+        ):
             return False
 
         # Register entities after successful connection

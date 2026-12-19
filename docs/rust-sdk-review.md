@@ -60,3 +60,25 @@ Tests use the actual `ucapi.Entities` store, wrapping its update method to inspe
 ## Validation
 
 `ruff check`, `ruff format --check` and `ty check` all passed. Full suite on Python 3.11.4: **1,274 passed**, including **25 new regression cases**, with **94.91% coverage** (85% required). The suite reported 31 warnings, including coroutine/collection and aiohttp deprecation warnings. `git diff --check` passed. No physical Remote/firmware interoperability test was available.
+
+## Driver lifecycle follow-up: single-Remote scope
+
+The initial lifecycle pass tested unusually strong concurrency guarantees. A failing synthetic race test alone did not show a reachable failure in normal single-Remote operation. The broader patch was reduced after tracing the actual callers.
+
+Retained changes:
+
+- During standby or explicit Remote disconnect, log a target's close error and continue closing the remaining targets. A single Remote can control several targets. This does not add client tracking or change the standby policy.
+- During integration shutdown, log an OAuth cleanup error and continue device cleanup.
+- After awaiting connection during setup, check that the device is still registered and subscriptions are not suspended before registering its entities.
+
+Removed from the pending patch:
+
+- Extra shielding and task-completion bookkeeping for shared connections. Command timeout handling already shields the work it waits on; standby intentionally cancels framework connection work.
+- Generic device-event wrappers and additional scheduling-boundary guards. Their tests required removing and recreating the same ID while old callbacks were queued. They do not demonstrate a normal sleep/wake problem.
+- Additional driver-level cancellation/join machinery around removal. Built-in device classes already own their startup/transport cleanup; the broader patch mainly accommodated custom overrides.
+- Full shutdown on final unsubscription. This changed subclass behavior and expanded the patch to repair an unsubscribe regression introduced by the new connection-result handling. The original subscription path already disconnects a detached device if its connection completes late.
+- New per-client lifecycle behavior. The supported scope here is a single Remote.
+
+Compatibility: public signatures, connection ownership and final-unsubscription behavior remain as before. The retained exception boundaries change error propagation: individual close/OAuth errors are logged and do not abort cleanup of unrelated resources. Cleanup still requires cooperative integration hooks.
+
+The four retained regression cases cover standby and disconnect cleanup failures, OAuth shutdown failure, and removal during awaited setup connection. Reduced-patch validation: **1,278 tests passed**, **94.92% coverage** (85% required). Ruff lint/format, ty and git diff whitespace checks passed. The suite reported 31 warnings. No physical Remote test was performed.
