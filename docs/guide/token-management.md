@@ -117,3 +117,85 @@ Call it before closing the integration-owned HTTP session. It does not retry a
 previously failed save automatically. If persistence failed during cleanup,
 `flush()` remains available even after close. Repeated close calls are safe.
 There is no periodic refresh task or network activity merely from construction.
+
+## Connect the manager to the client
+
+Keep the provider adapter small: implement `refresh(current)` and
+`persist(candidate)` as above, then let the manager own expiry decisions,
+refresh coordination, rotated-token retention, and persistence retries. Do not
+keep a second refresh lock or separate cached expiry decision in the client.
+The following recipes use illustrative provider library methods and exceptions;
+map them to the library used by your integration.
+
+If the library accepts an async token supplier, pass the manager method directly:
+
+```python
+client = ProviderClient(session, access_token=tokens.access_token)
+```
+
+If the library takes a token for each request, wrap its requests instead:
+
+```python
+async def authorized_request(call, *, replay_safe=False):
+    access = await tokens.access_token()
+    try:
+        return await call(access)
+    except ProviderAccessTokenRejected:
+        tokens.invalidate(access)
+        if not replay_safe:
+            raise
+    # One retry, using the manager's shared refresh/persistence path.
+    # A second rejection propagates; it does not create a refresh loop.
+    return await call(await tokens.access_token())
+
+
+result = await authorized_request(
+    lambda access: provider.get_devices(access_token=access),
+    replay_safe=True,
+)
+```
+
+Classify `ProviderAccessTokenRejected` in the integration adapter: a permission or
+scope error is not necessarily an expired token. Invalidation only affects the
+rejected token if it is still current, so a delayed failure cannot invalidate a
+newer token. Only mark requests replay-safe when repeating them is safe; do not
+silently retry commands whose execution status is uncertain. Provider rejection
+of the refresh grant should raise `OAuthReauthorizationRequired` instead.
+
+For a library that caches authentication, implement `call(access)` by updating
+its authentication through the library's public setter before making the request.
+Use the integration's existing client I/O coordination if that client cannot
+safely change authentication during concurrent requests. Keep this client update
+outside `persist()`: persistence must report whether credentials were saved,
+while failure to apply them to a client is a separate runtime failure. A failed
+client update must not discard a newly persisted rotated refresh token.
+
+## Device shutdown and reconnect recipe
+
+Drain the manager before closing the session its refresh callback uses. A device
+whose superclass closes that session can use:
+
+```python
+async def cleanup_resources(self):
+    try:
+        if self.tokens is not None:
+            await self.tokens.close()
+            await self.tokens.flush()
+    finally:
+        await super().cleanup_resources()
+```
+
+Keep `self.tokens` if flushing fails. Before reconnect creates another manager,
+retry `await self.tokens.flush()`; replace it only after that succeeds, using the
+latest saved token. The old manager is closed, but `flush()` remains supported.
+This prevents reconnect from using an invalidated old refresh token while newer
+rotated credentials are still awaiting persistence. The refresh adapter should
+persist normalized `expires_at` and refresh-token fields together; the manager
+handles an omitted rotated refresh token without inventing an expiry.
+
+For deliberate reauthorization with a client rebuild, the device's
+`prepare_for_reconfiguration()` should drain old work before committing, and its
+`apply_configuration()` should discard the old manager/client only after a
+successful commit. Normal refresh uses the same live manager and does not call
+runtime reconfiguration. Share one manager per account, including its shutdown
+ownership, when several devices use that account.

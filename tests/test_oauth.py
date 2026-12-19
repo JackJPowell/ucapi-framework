@@ -1144,3 +1144,222 @@ async def test_invalid_relay_transport_response_is_rejected(relay, change):
         await session.start()
     assert session._client is not None and session._client.closed
     assert session._runner is not None and not session._runner.addresses
+
+
+class DeferredOAuthFlow(OAuthFlow):
+    """Device first, optional authorization, then normal additional screens."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.resumes = 0
+        self.additional_screens = 0
+        self.resume_mode = "pending"
+        self.preparations = []
+
+    async def requires_oauth(self):
+        return False
+
+    async def query_device(self, input_values):
+        return Config("new", "Discovered device")
+
+    async def get_additional_configuration_screen(self, device_config, previous_input):
+        self.additional_screens += 1
+        return RequestUserInput("Optional cloud features", [])
+
+    async def handle_additional_configuration_response(self, msg):
+        if msg.input_values.get("authorize"):
+            return await self.enter_oauth(on_complete=self.authorized)
+        return None
+
+    async def prepare_oauth(self, selected_config):
+        self.preparations.append(selected_config)
+        if selected_config:
+            selected_config.name = "Only the preparation copy"
+
+    async def authorized(self, oauth_data):
+        self.resumes += 1
+        if self.resume_mode == "error":
+            raise ValueError("private-validation-secret")
+        pending = self.pending_device_config
+        assert pending is not None
+        if self.resume_mode == "replacement":
+            return replace(pending, token=oauth_data["token"])
+        pending.token = oauth_data["token"]
+        if self.resume_mode == "screen":
+            return RequestUserInput("Cloud preferences", [])
+        return None
+
+
+@pytest.fixture
+async def deferred_flow(flow):
+    deferred = DeferredOAuthFlow(flow.config, driver=flow.driver)
+    try:
+        yield deferred
+    finally:
+        await deferred._finish_oauth_setup()
+
+
+async def enter_deferred(flow):
+    await enter_initial(flow)
+    screen = await flow.handle_driver_setup(user(address="device.local"))
+    assert screen.title == "Optional cloud features"
+    return screen
+
+
+@pytest.mark.parametrize("mode", ["pending", "replacement", "screen"])
+async def test_deferred_oauth_resumes_pending_device_once(deferred_flow, relay, mode):
+    flow = deferred_flow
+    flow.resume_mode = mode
+    await enter_deferred(flow)
+    pending = flow.pending_device_config
+    assert not relay.registrations and pending is not None
+    assert list(flow.config.all()) == []
+    await flow.handle_driver_setup(user(authorize=True))
+    assert flow.pending_device_config is pending
+    assert flow.preparations[0] is not pending
+    assert pending.name == "Discovered device"
+    for _ in range(2):
+        await flow.handle_driver_setup(user(oauth_action="continue"))
+    assert flow.exchanges == flow.resumes == 0
+    assert len(relay.registrations) == 1
+    await callback(flow.oauth_session)
+    result = await flow.handle_driver_setup(user(oauth_action="continue"))
+    if mode == "screen":
+        assert result.title == "Cloud preferences"
+        assert list(flow.config.all()) == []
+        result = await flow.handle_driver_setup(user(name="Preferred device"))
+    assert isinstance(result, SetupComplete)
+    saved = flow.config.get("new")
+    assert saved.token == "new-token"
+    assert saved.name == (
+        "Preferred device" if mode == "screen" else "Discovered device"
+    )
+    assert flow.exchanges == flow.resumes == flow.additional_screens == 1
+    assert flow.pending_device_config is None and flow._oauth_continuation is None
+
+
+@pytest.mark.parametrize("failure", ["exchange", "continuation"])
+async def test_deferred_failure_and_restart_retain_device_and_continuation(
+    deferred_flow, relay, failure
+):
+    flow = deferred_flow
+    await enter_deferred(flow)
+    pending = flow.pending_device_config
+    await flow.handle_driver_setup(user(authorize=True))
+    if failure == "exchange":
+        flow.fail_exchange = True
+    else:
+        flow.resume_mode = "error"
+    await callback(flow.oauth_session)
+    screen = await flow.handle_driver_setup(user(oauth_action="continue"))
+    assert "Could not validate" in str(screen) and "secret" not in str(screen)
+    assert flow.pending_device_config is pending and not list(flow.config.all())
+    attempts = flow.exchanges
+    await flow.handle_driver_setup(user(oauth_action="continue"))
+    assert flow.exchanges == attempts
+    flow.fail_exchange = False
+    flow.resume_mode = "pending"
+    await flow.handle_driver_setup(user(oauth_action="restart"))
+    assert flow.pending_device_config is pending and len(relay.registrations) == 2
+    await callback(flow.oauth_session)
+    assert isinstance(
+        await flow.handle_driver_setup(user(oauth_action="continue")), SetupComplete
+    )
+    assert flow.config.get("new").token == "new-token"
+    assert flow.additional_screens == 1
+
+
+async def test_optional_oauth_can_be_skipped_without_listener(deferred_flow, relay):
+    await enter_deferred(deferred_flow)
+    result = await deferred_flow.handle_driver_setup(user(name="Local device"))
+    assert isinstance(result, SetupComplete)
+    assert deferred_flow.config.get("new").name == "Local device"
+    assert not relay.registrations and deferred_flow.exchanges == 0
+
+
+async def test_deferred_abort_cleans_listener_pending_config_and_callback(
+    deferred_flow,
+):
+    await enter_deferred(deferred_flow)
+    await deferred_flow.handle_driver_setup(user(authorize=True))
+    session = deferred_flow.oauth_session
+    await deferred_flow.handle_driver_setup(
+        AbortDriverSetup(error=IntegrationSetupError.OTHER)
+    )
+    assert session._client.closed and not session._runner.addresses
+    assert deferred_flow.pending_device_config is None
+    assert deferred_flow._oauth_continuation is None
+    assert not list(deferred_flow.config.all())
+    with pytest.raises(OAuthCallbackError):
+        await deferred_flow.enter_oauth(on_complete=deferred_flow.authorized)
+
+
+@pytest.mark.parametrize("resume", ["default", "discovery", "configuration"])
+async def test_public_entry_without_pending_configuration(flow, resume):
+    flow.requires_oauth = AsyncMock(return_value=False)
+    await enter_initial(flow)
+    completion = AsyncMock(
+        return_value=Config("account", "Authorized account")
+        if resume == "configuration"
+        else None
+    )
+    if resume == "default":
+        flow.continue_after_oauth = completion
+        await flow.enter_oauth()
+    else:
+        await flow.enter_oauth(on_complete=completion)
+    await callback(flow.oauth_session)
+    result = await flow.handle_driver_setup(user(oauth_action="continue"))
+    completion.assert_awaited_once_with({"token": "new-token"})
+    if resume == "configuration":
+        assert isinstance(result, SetupComplete)
+        assert flow.config.get("account").name == "Authorized account"
+    else:
+        assert result.title == "Device" and flow.discovery_data == {
+            "token": "new-token"
+        }
+        assert flow.exchanges == 1
+
+
+async def test_deferred_denial_retains_pending_device_for_restart(deferred_flow, relay):
+    await enter_deferred(deferred_flow)
+    pending = deferred_flow.pending_device_config
+    await deferred_flow.handle_driver_setup(user(authorize=True))
+    relay.error = "access_denied"
+    await callback(deferred_flow.oauth_session)
+    screen = await deferred_flow.handle_driver_setup(user(oauth_action="continue"))
+    assert "denied" in str(screen)
+    assert deferred_flow.pending_device_config is pending
+    assert deferred_flow.exchanges == deferred_flow.resumes == 0
+    relay.error = None
+    await deferred_flow.handle_driver_setup(user(oauth_action="restart"))
+    await callback(deferred_flow.oauth_session)
+    assert isinstance(
+        await deferred_flow.handle_driver_setup(user(oauth_action="continue")),
+        SetupComplete,
+    )
+
+
+async def test_deferred_shutdown_cancels_continuation_and_discards_pending(
+    deferred_flow,
+):
+    await enter_deferred(deferred_flow)
+    entered = asyncio.Event()
+
+    async def completing(data):
+        entered.set()
+        await asyncio.Event().wait()
+
+    await deferred_flow.enter_oauth(on_complete=completing)
+    session = deferred_flow.oauth_session
+    await callback(session)
+    request = asyncio.create_task(
+        deferred_flow.handle_driver_setup(user(oauth_action="continue"))
+    )
+    await asyncio.wait_for(entered.wait(), 2)
+    await deferred_flow._finish_oauth_setup()
+    assert request.cancelled()
+    assert session._client.closed and not session._runner.addresses
+    assert deferred_flow.pending_device_config is None
+    assert deferred_flow._oauth_continuation is None
+    assert not list(deferred_flow.config.all())

@@ -343,3 +343,110 @@ the deadline. Receipt stops that deadline and retains the code for Continue, but
 provider code expiry can still require a restart. Pending state is memory-only:
 process restarts require a new authorization. Lost responses after relay
 redemption cannot safely be retried; restart sign-in in that case.
+
+## Optional authorization after device selection
+
+The default automatic authorization before discovery is unchanged. To authorize
+later, override `requires_oauth()` to return False and return
+`await self.enter_oauth(on_complete=self.authorization_complete)` from the setup
+handler that should open authorization. It uses the same preparation, URL,
+exchange, restart, error-screen, and cleanup behavior as automatic OAuth.
+There is one continuation for the single sequential setup flow, not a stack of
+nested flows. Starting a second attempt requires the existing Restart action.
+
+For example, an additional configuration screen can offer optional cloud support
+for a device that has already been discovered and validated:
+
+```python
+from dataclasses import replace
+from ucapi import RequestUserInput
+
+
+async def requires_oauth(self):
+    return False  # The integration explicitly enters OAuth when requested.
+
+
+async def get_additional_configuration_screen(self, device_config, previous_input):
+    return RequestUserInput(
+        "Cloud features",
+        [
+            {
+                "id": "enable_cloud",
+                "label": {"en": "Enable cloud features"},
+                "field": {"checkbox": {"value": False}},
+            },
+        ],
+    )
+
+
+async def handle_additional_configuration_response(self, msg):
+    if msg.input_values.get("enable_cloud"):
+        return await self.enter_oauth(on_complete=self.authorization_complete)
+    return None  # Save the pending device, including local-only choices.
+
+
+async def authorization_complete(self, oauth_data):
+    pending = self.pending_device_config
+    if pending is None:
+        raise ValueError("No pending device")
+    # Provider/device identity validation must succeed before returning a config.
+    await self.provider.validate_device_access(pending, oauth_data)
+    return replace(pending, oauth_credentials=oauth_data)
+```
+
+`pending_device_config` exposes the staged, mutable configuration for additional
+screens. It is not saved until finalization. For this explicit continuation,
+`prepare_oauth(selected_config)` receives a deep copy of the pending configuration
+if present; otherwise it receives the selected saved configuration as before.
+The original pending object survives pending callbacks, failures, and restarts.
+Avoid mutating it with unvalidated credentials; build a replacement after validation.
+
+The continuation runs once per successful exchange and has the same return rules
+as an additional-configuration handler:
+
+- Return a configuration to save it without reopening the original additional
+  screen. With no pending device, it enters ordinary configuration finalization.
+- Return None or `SetupComplete()` to save the pending configuration.
+- Return `RequestUserInput` to show another additional screen for the pending
+  device. Its response goes to `handle_additional_configuration_response()`.
+- Return `SetupError` to abort, or raise to offer a fresh authorization attempt.
+
+With no pending configuration, returning None proceeds to discovery. A returned
+additional screen requires a pending configuration. Calling `enter_oauth()`
+without a continuation uses the existing `continue_after_oauth()` behavior.
+Aborts, shutdown, and terminal setup results clear the continuation and pending
+configuration. Existing ordinary setup persistence semantics are unchanged.
+
+## Apply validated authorization to existing devices
+
+`apply_oauth_configuration(replacements, restart=False)` composes safe persistence
+and runtime application. The integration owns account validation, credential field
+mapping, and the selection of existing configuration IDs. For example:
+
+```python
+async def save_oauth_configuration(self, oauth_data):
+    replacements = [
+        replace(entry, oauth_credentials=oauth_data)
+        for entry in self.config.snapshot()
+        if entry.account_id == self.validated_account_id
+    ]
+    result = await self.apply_oauth_configuration(replacements, restart=True)
+    if result.failed:
+        # Credentials were saved. Report a runtime recovery problem separately;
+        # do not raise an authorization failure or exchange the code again.
+        self.runtime_recovery_needed = result.failed
+```
+
+The helper requires at least one replacement and only updates existing IDs. It
+returns `DeviceReconfigurationResult`: `committed` confirms persistence, `failed`
+identifies runtime failures after the save, and `deferred` identifies devices
+whose runtime application/connection was deferred. Preparation/save failures raise
+`DeviceReconfigurationError` and retain the previous saved credentials. An absent
+runtime device does not prevent saving its replacement.
+
+Use the default `restart=False` for live configuration updates. Set `restart=True`
+when the existing client/refresh work must drain before saving and the client must
+be rebuilt afterward. This is the same lifecycle as `reconfigure_devices()`;
+no automatic reconnect is added to existing OAuth flows. Existing integrations
+may keep their `save_oauth_configuration()` hooks unchanged. Token rotation should
+use the token manager's persistence callback, not this setup helper.

@@ -9,6 +9,7 @@ from ucapi import StatusCodes
 
 from ucapi_framework import (
     BaseConfigManager,
+    BaseSetupFlow,
     BaseIntegrationDriver,
     DeviceReconfigurationError,
 )
@@ -361,3 +362,56 @@ async def test_commands_cannot_use_a_client_blocked_by_reconfiguration(
     )
     assert result == StatusCodes.SERVICE_UNAVAILABLE
     handler.assert_not_awaited()
+
+
+class AuthorizationSetup(BaseSetupFlow):
+    async def query_device(self, input_values):
+        raise NotImplementedError
+
+    def get_manual_entry_form(self):
+        raise NotImplementedError
+
+
+@pytest.mark.parametrize("restart", [False, True])
+async def test_apply_oauth_configuration_commits_selected_scope(driver, restart):
+    flow = AuthorizationSetup(driver.config_manager, driver=driver)
+    device = driver.get_device("a")
+    prepare = device.prepare_for_reconfiguration = AsyncMock()
+    selected = replace(driver.config_manager.snapshot()[0], name="New authorization")
+    result = await flow.apply_oauth_configuration([selected], restart=restart)
+    assert result.committed and result.applied == ("a",) and not result.failed
+    assert device.device_config.name == "New authorization"
+    assert driver.config_manager.get("b").name == "Old b"
+    assert prepare.await_count == int(restart)
+
+
+async def test_apply_oauth_configuration_preserves_old_values_on_save_failure(driver):
+    flow = AuthorizationSetup(driver.config_manager, driver=driver)
+    old = driver.config_manager.snapshot()
+    driver.config_manager._store_snapshot = Mock(return_value=False)
+    with pytest.raises(DeviceReconfigurationError):
+        await flow.apply_oauth_configuration(updates(driver))
+    assert driver.config_manager.snapshot() == old
+    assert driver.get_device("a").device_config.name == "Old a"
+
+
+async def test_apply_oauth_configuration_reports_post_commit_failure_separately(driver):
+    flow = AuthorizationSetup(driver.config_manager, driver=driver)
+    device = driver.get_device("a")
+    await device.connect()
+    device.connect = AsyncMock(return_value=False)
+    result = await flow.apply_oauth_configuration(updates(driver), restart=True)
+    assert result.committed and result.failed == ("a",)
+    assert driver.config_manager.get("a").name == "New a"
+    assert driver.config_manager.get("b").name == "New b"
+
+
+async def test_apply_oauth_configuration_requires_existing_nonempty_scope(driver):
+    flow = AuthorizationSetup(driver.config_manager, driver=driver)
+    with pytest.raises(ValueError):
+        await flow.apply_oauth_configuration([])
+    with pytest.raises(DeviceReconfigurationError):
+        await flow.apply_oauth_configuration(
+            [replace(driver.config_manager.snapshot()[0], identifier="unknown")]
+        )
+    assert driver.config_manager.get("a").name == "Old a"

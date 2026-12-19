@@ -1,5 +1,19 @@
 # Changelog
 
+## v1.13.0-beta.11
+
+### Added
+
+- Public `enter_oauth(on_complete=...)` for optional authorization after device
+  selection or other setup steps, with a retained pending configuration, managed
+  restart/error handling, and continuation into ordinary additional screens.
+  Existing automatic OAuth routing and provider hooks remain supported.
+- `apply_oauth_configuration()` to commit validated replacements and apply them
+  live or explicitly restart affected devices, reporting runtime failures
+  separately from successful credential persistence.
+- End-to-end token-manager recipes for client authentication, safe refresh and
+  persistence, authentication-failure handling, and shutdown ordering.
+
 ## v1.13.0-beta.10
 
 ### Changed
