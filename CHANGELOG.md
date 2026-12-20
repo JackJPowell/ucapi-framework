@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- Account-only OAuth setup no longer requires unused `query_device()` or
+  `get_manual_entry_form()` overrides; defaults fail clearly only if reached.
+- Setup validates the completed identifier and duplicate/update identity rules
+  after additional configuration screens, allowing account resource selection
+  without a placeholder ID. Ordinary updates can still change to an unused ID;
+  reauthorization preserves the selected identity.
+
+### Fixed
+
+- Recheck duplicates before saving a configuration changed by additional screens,
+  preserving existing entries when the final selection conflicts.
+- Display explicitly safe `OAuthCallbackError` messages from OAuth exchange,
+  continuation, and save hooks; unexpected exceptions retain generic messages.
+
 ## v1.13.0-beta.11
 
 ### Added

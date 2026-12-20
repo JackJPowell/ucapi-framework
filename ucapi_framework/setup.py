@@ -10,7 +10,7 @@ Provides reusable setup flow logic for device configuration.
 import asyncio
 import json
 import logging
-from abc import ABC, abstractmethod
+from abc import ABC
 from copy import deepcopy
 from collections.abc import Awaitable, Callable, Iterable
 from enum import Enum, IntEnum
@@ -1072,13 +1072,17 @@ class BaseSetupFlow(ABC, Generic[ConfigT]):
                 self._oauth_phase = _OAuthPhase.FINALIZING
                 await self.save_oauth_configuration(self.oauth_data)
                 return SetupComplete()
-        except Exception:
+        except Exception as exc:
             # Never expose library exceptions containing tokens/callback URLs.
             self._setup_step = SetupSteps.OAUTH
             if self._oauth_continuation is None:
                 self._pending_device_config = None
             self._oauth_phase = _OAuthPhase.FAILED
-            self._oauth_error = "Could not validate or save authorization. Restart sign-in to try again."
+            self._oauth_error = (
+                str(exc)
+                if isinstance(exc, OAuthCallbackError) and str(exc).strip()
+                else "Could not validate or save authorization. Restart sign-in to try again."
+            )
             return await self.get_oauth_screen()
         return await self._handle_discovery()
 
@@ -1127,20 +1131,13 @@ class BaseSetupFlow(ABC, Generic[ConfigT]):
         """
         Common logic to finalize device setup after creation.
 
-        Checks for duplicates, handles additional configuration screens,
-        and saves the device configuration.
+        Handles additional configuration screens, then validates the completed
+        identifier and saves. Pending configurations may lack a final identifier.
 
         :param device_config: Device configuration to finalize
         :param input_values: User input values from the previous screen
         :return: Setup action
         """
-        # Check for duplicates in add mode
-        if self._add_mode and self.config.contains(self.get_device_id(device_config)):
-            _LOG.warning(
-                "Device already configured: %s", self.get_device_id(device_config)
-            )
-            return SetupError(error_type=IntegrationSetupError.OTHER)
-
         # Store pending config and check if additional configuration needed
         self._pending_device_config = device_config
         additional_screen = await self.get_additional_configuration_screen(
@@ -1149,26 +1146,7 @@ class BaseSetupFlow(ABC, Generic[ConfigT]):
         if additional_screen is not None:
             return additional_screen
 
-        # No additional screens, save and complete
-        if self._oauth_phase is _OAuthPhase.FINALIZING and self._oauth_update_only:
-            if not self._commit_oauth_configuration(self._pending_device_config):
-                return SetupError(error_type=IntegrationSetupError.OTHER)
-            self._selected_config_id = None
-        elif self._selected_config_id is not None:
-            _LOG.debug(
-                "Removing old config entry before update: %s", self._selected_config_id
-            )
-            self.config.remove(self._selected_config_id)
-            self._selected_config_id = None
-        if not (
-            self._oauth_phase is _OAuthPhase.FINALIZING and self._oauth_update_only
-        ):
-            self.config.add_or_update(self._pending_device_config)
-        self._pending_device_config = None
-
-        await self._await_setup_completion()
-        _LOG.info("Setup completed for %s", self.get_device_name(device_config))
-        return SetupComplete()
+        return await self._save_pending_configuration()
 
     async def _handle_device_selection(
         self, msg: UserDataResponse
@@ -1336,37 +1314,56 @@ class BaseSetupFlow(ABC, Generic[ConfigT]):
             # Cast is safe here because we've eliminated all SetupAction types above
             self._pending_device_config = cast(ConfigT, result)
 
-        # At this point: result is None, SetupComplete, or we just set pending_device_config
-        if self._pending_device_config is None:
+        return await self._save_pending_configuration()
+
+    async def _save_pending_configuration(self) -> SetupComplete | SetupError:
+        """Validate final identity after all screens, then use existing persistence."""
+        configuration = self._pending_device_config
+        if configuration is None:
             _LOG.error("Pending device config is None during finalization")
             return SetupError(error_type=IntegrationSetupError.OTHER)
+        try:
+            device_id = self.get_device_id(configuration)
+            if not device_id or not str(device_id).strip():
+                raise ValueError("Missing final identifier")
+        except (AttributeError, TypeError, ValueError):
+            _LOG.error("Completed configuration requires a nonempty identifier")
+            self._pending_device_config = None
+            return SetupError(error_type=IntegrationSetupError.OTHER)
 
-        # Debug logging
-        _LOG.debug(
-            "Saving device config: type=%s, is_instance=%s",
-            type(self._pending_device_config).__name__,
-            not isinstance(self._pending_device_config, type),
+        reauthorization = (
+            self._oauth_phase is _OAuthPhase.FINALIZING and self._oauth_update_only
         )
+        if (
+            reauthorization
+            and self._selected_config_id is not None
+            and device_id != self._selected_config_id
+        ):
+            _LOG.warning(
+                "Reauthorization cannot change the selected configuration identity"
+            )
+            self._pending_device_config = None
+            return SetupError(error_type=IntegrationSetupError.OTHER)
+        if self.config.contains(device_id) and (
+            self._add_mode or device_id != self._selected_config_id
+        ):
+            _LOG.warning("Completed configuration conflicts with an existing device")
+            self._pending_device_config = None
+            return SetupError(error_type=IntegrationSetupError.OTHER)
 
-        # Save the device and complete
-        if self._oauth_phase is _OAuthPhase.FINALIZING and self._oauth_update_only:
-            if not self._commit_oauth_configuration(self._pending_device_config):
+        # Ordinary update ID changes remain supported. Validate collisions before
+        # removing the old entry; OAuth replacements retain their atomic path.
+        if reauthorization:
+            if not self._commit_oauth_configuration(configuration):
                 return SetupError(error_type=IntegrationSetupError.OTHER)
             self._selected_config_id = None
-        elif self._selected_config_id is not None:
-            _LOG.debug(
-                "Removing old config entry before update: %s",
-                self._selected_config_id,
-            )
-            self.config.remove(self._selected_config_id)
-            self._selected_config_id = None
-        if not (
-            self._oauth_phase is _OAuthPhase.FINALIZING and self._oauth_update_only
-        ):
-            self.config.add_or_update(self._pending_device_config)
-        device_name = self.get_device_name(self._pending_device_config)
+        else:
+            if self._selected_config_id is not None:
+                self.config.remove(self._selected_config_id)
+                self._selected_config_id = None
+            self.config.add_or_update(configuration)
+        device_name = self.get_device_name(configuration)
         self._pending_device_config = None
-
         await self._await_setup_completion()
         _LOG.info("Setup completed for %s", device_name)
         return SetupComplete()
@@ -2083,10 +2080,9 @@ class BaseSetupFlow(ABC, Generic[ConfigT]):
             )
 
     # ========================================================================
-    # Abstract Methods (Must be implemented by subclasses)
+    # Device/manual-entry hooks (optional for account-only OAuth flows)
     # ========================================================================
 
-    @abstractmethod
     async def query_device(
         self, input_values: dict[str, Any]
     ) -> ConfigT | SetupError | RequestUserInput:
@@ -2228,14 +2224,21 @@ class BaseSetupFlow(ABC, Generic[ConfigT]):
                             Also includes self._pre_discovery_data if pre-discovery screens were shown.
         :return: Device configuration, SetupError, or RequestUserInput to re-display form
         """
+        raise NotImplementedError(
+            "Implement query_device() for device discovery/manual entry, or return "
+            "an account configuration from continue_after_oauth()."
+        )
 
-    @abstractmethod
     def get_manual_entry_form(self) -> RequestUserInput:
         """
         Get the manual entry form.
 
         :return: RequestUserInput with manual entry fields
         """
+        raise NotImplementedError(
+            "Implement get_manual_entry_form() for manual entry, or return "
+            "an account configuration from continue_after_oauth()."
+        )
 
     # ========================================================================
     # Discovery Methods (Override if discovery is supported)

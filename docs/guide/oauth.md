@@ -344,6 +344,83 @@ provider code expiry can still require a restart. Pending state is memory-only:
 process restarts require a new authorization. Lost responses after relay
 redemption cannot safely be retried; restart sign-in in that case.
 
+## Account-only OAuth flows
+
+Account-only flows may implement `continue_after_oauth()` to return their
+configuration without overriding `query_device()` or `get_manual_entry_form()`.
+The default device/manual-entry hooks raise a clear `NotImplementedError` only
+when actually reached. Returning None from the continuation still routes to
+discovery/manual entry and therefore needs the relevant device hooks.
+
+### Selecting an account resource
+
+A configuration returned by `continue_after_oauth()` may have an empty identifier
+while additional screens choose a device, site, household, or workspace. No
+placeholder ID or integration-specific duplicate check is required. For example,
+using integration-defined configuration fields:
+
+```python
+async def continue_after_oauth(self, oauth_data):
+    return DeviceConfig(identifier="", name="Account", credentials=oauth_data)
+
+
+async def get_additional_configuration_screen(self, device_config, previous_input):
+    resources = await self.provider.list_resources(device_config.credentials)
+    return RequestUserInput(
+        "Select a resource",
+        [
+            {
+                "id": "identifier",
+                "label": {"en": "Resource"},
+                "field": {
+                    "dropdown": {
+                        "items": [
+                            {"id": resource.id, "label": {"en": resource.name}}
+                            for resource in resources
+                        ],
+                    }
+                },
+            },
+        ],
+    )
+```
+
+The normal additional-screen handler populates matching config fields; return a
+replacement configuration if the resource needs other field mapping. Additional
+screens may continue until selection is complete. Then one shared completion path:
+
+- Requires a nonempty final identifier through `get_device_id()`; whitespace-only
+  IDs are invalid. No identifier is inferred from an authorization token.
+- Rejects duplicates, including when a later screen replaces an earlier ID.
+- Allows ordinary updates to retain their ID or move to an unused ID, rejecting
+  collisions before removing the old entry.
+- Requires reauthorization to retain the selected existing identity.
+- Persists using the existing ordinary or OAuth transactional path.
+
+Missing/colliding IDs return `SetupError` without saving or exchanging the code
+again. Integrations can validate a selection and return another additional screen
+when they want to let the user correct it within the same setup attempt. These
+changes do not alter ordinary setup's persistence-failure semantics.
+
+### Safe provider validation messages
+
+Raise `OAuthCallbackError` with deliberately safe user-facing text from
+`handle_oauth_response()`, `continue_after_oauth()`, an explicit OAuth continuation,
+or `save_oauth_configuration()` to explain a provider/account failure. Preparation
+already supports the same exception. For example:
+
+```python
+if not supported_resources:
+    raise OAuthCallbackError(
+        "This account has no supported devices. Sign in with another account."
+    )
+```
+
+The framework shows this text on the OAuth error screen and offers Restart.
+Empty safe messages and unexpected exceptions use the generic error. Do not wrap
+arbitrary provider exception text, response bodies, tokens, or callback URLs in
+`OAuthCallbackError`; the integration explicitly declares its message safe.
+
 ## Optional authorization after device selection
 
 The default automatic authorization before discovery is unchanged. To authorize

@@ -1363,3 +1363,124 @@ async def test_deferred_shutdown_cancels_continuation_and_discards_pending(
     assert deferred_flow.pending_device_config is None
     assert deferred_flow._oauth_continuation is None
     assert not list(deferred_flow.config.all())
+
+
+class ResourceAccountFlow(BaseSetupFlow[Config]):
+    """Account-only flow: no device-query or manual-entry stubs needed."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.exchanges = 0
+        self._await_setup_completion = AsyncMock()
+
+    async def get_oauth_authorization_url(self, session):
+        return f"https://provider.test/authorize?state={session.state}"
+
+    async def handle_oauth_response(self, result):
+        self.exchanges += 1
+        return {"token": "new-token"}
+
+    async def continue_after_oauth(self, oauth_data):
+        return Config("", "Select a resource", oauth_data["token"])
+
+    async def get_additional_configuration_screen(self, device_config, previous_input):
+        return RequestUserInput("Select a resource", [])
+
+
+@pytest.fixture
+async def resource_flow(flow):
+    resource = ResourceAccountFlow(flow.config, driver=flow.driver)
+    try:
+        yield resource
+    finally:
+        await resource._finish_oauth_setup()
+
+
+async def select_account_resource(flow, action="add"):
+    await flow.handle_driver_setup(DriverSetupRequest(reconfigure=True, setup_data={}))
+    await flow.handle_driver_setup(user(action=action, choice="existing"))
+    await callback(flow.oauth_session)
+    screen = await flow.handle_driver_setup(user(oauth_action="continue"))
+    assert screen.title == "Select a resource"
+    assert flow.pending_device_config.identifier == ""
+    return screen
+
+
+async def test_account_only_flow_selects_final_id_without_query_methods(resource_flow):
+    await select_account_resource(resource_flow)
+    result = await resource_flow.handle_driver_setup(user(identifier="resource-1"))
+    assert isinstance(result, SetupComplete)
+    assert resource_flow.config.get("resource-1").token == "new-token"
+    assert resource_flow.exchanges == 1
+
+
+@pytest.mark.parametrize("identifier", ["", "   ", None])
+async def test_resource_requires_final_nonempty_id(resource_flow, identifier):
+    await select_account_resource(resource_flow)
+    result = await resource_flow.handle_driver_setup(user(identifier=identifier))
+    assert isinstance(result, SetupError) and not list(resource_flow.config.all())
+    assert resource_flow.exchanges == 1
+
+
+async def test_duplicate_final_resource_cannot_overwrite_existing(resource_flow):
+    existing = Config("existing", "Saved resource", "old-token")
+    resource_flow.config.add_or_update(existing)
+    await select_account_resource(resource_flow)
+    result = await resource_flow.handle_driver_setup(user(identifier="existing"))
+    assert isinstance(result, SetupError)
+    assert resource_flow.config.get("existing") == existing
+    assert resource_flow.exchanges == 1
+
+
+@pytest.mark.parametrize("identifier", ["existing", "other", "new"])
+async def test_reauthorization_checks_identity_after_resource_selection(
+    resource_flow, identifier
+):
+    resource_flow.config.add_or_update(Config("existing", "Existing", "old-token"))
+    resource_flow.config.add_or_update(Config("other", "Other", "other-token"))
+    before = resource_flow.config.snapshot()
+    await select_account_resource(resource_flow, action="oauth")
+    result = await resource_flow.handle_driver_setup(user(identifier=identifier))
+    if identifier == "existing":
+        assert isinstance(result, SetupComplete)
+        assert resource_flow.config.get("existing").token == "new-token"
+        assert resource_flow.config.get("other").token == "other-token"
+    else:
+        assert isinstance(result, SetupError)
+        assert resource_flow.config.snapshot() == before
+    assert resource_flow.exchanges == 1
+
+
+@pytest.mark.parametrize(
+    "hook",
+    ["handle_oauth_response", "continue_after_oauth", "save_oauth_configuration"],
+)
+@pytest.mark.parametrize("safe", [True, False])
+async def test_explicit_safe_oauth_messages_are_displayed(flow, hook, safe):
+    await enter_update(flow)
+    message = (
+        "This account has no supported devices." if safe else "private-provider-token"
+    )
+    error = OAuthCallbackError(message) if safe else ValueError(message)
+    setattr(flow, hook, AsyncMock(side_effect=error))
+    await callback(flow.oauth_session)
+    screen = await flow.handle_driver_setup(user(oauth_action="continue"))
+    assert (message in str(screen)) is safe
+    assert flow.config.get("existing").token == "old-token"
+    await flow.handle_driver_setup(user(oauth_action="continue"))
+    getattr(flow, hook).assert_awaited_once()
+
+
+async def test_empty_safe_oauth_error_uses_generic_message(flow):
+    await enter_initial(flow)
+    flow.handle_oauth_response = AsyncMock(side_effect=OAuthCallbackError(""))
+    await callback(flow.oauth_session)
+    screen = await flow.handle_driver_setup(user(oauth_action="continue"))
+    assert "Could not validate or save authorization" in str(screen)
+
+
+async def test_account_only_default_device_hooks_fail_only_when_called(resource_flow):
+    with pytest.raises(NotImplementedError, match="query_device"):
+        await resource_flow.query_device({})
+    with pytest.raises(NotImplementedError, match="get_manual_entry_form"):
+        resource_flow.get_manual_entry_form()
