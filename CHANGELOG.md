@@ -1,103 +1,22 @@
 # Changelog
 
-## v1.13.0-beta.12
+## v1.13.0 - 2026-12-20
 
-### Changed
-
-- Account-only OAuth setup no longer requires unused `query_device()` or
-  `get_manual_entry_form()` overrides; defaults fail clearly only if reached.
-- Setup validates the completed identifier and duplicate/update identity rules
-  after additional configuration screens, allowing account resource selection
-  without a placeholder ID. Ordinary updates can still change to an unused ID;
-  reauthorization preserves the selected identity.
-
-### Fixed
-
-- Recheck duplicates before saving a configuration changed by additional screens,
-  preserving existing entries when the final selection conflicts.
-- Display explicitly safe `OAuthCallbackError` messages from OAuth exchange,
-  continuation, and save hooks; unexpected exceptions retain generic messages.
-
-## v1.13.0-beta.11
-
-### Added
-
-- Public `enter_oauth(on_complete=...)` for optional authorization after device
-  selection or other setup steps, with a retained pending configuration, managed
-  restart/error handling, and continuation into ordinary additional screens.
-  Existing automatic OAuth routing and provider hooks remain supported.
-- `apply_oauth_configuration()` to commit validated replacements and apply them
-  live or explicitly restart affected devices, reporting runtime failures
-  separately from successful credential persistence.
-- End-to-end token-manager recipes for client authentication, safe refresh and
-  persistence, authentication-failure handling, and shutdown ordering.
-
-## v1.13.0-beta.10
-
-### Changed
-
-- Clarified OAuth callback pages and setup instructions to direct users back to
-  the web configurator and click Next to finish setup.
-
-### Fixed
-
-- Updated OAuth callback tests to allow wording changes while verifying the HTML
-  response and Next instruction.
-
-## v1.13.0-beta.8
-
-### Added
-
-- OAuth callback success and error pages styled to match Remote Connect, with
-  responsive layouts, dark mode, and instructions to return to setup.
-- OAuth listeners accept arbitrary browser-facing hostnames and ports for direct
-  LAN access and reverse proxies. `allowed_hosts` remains accepted for compatibility
-  but is ignored; state, ticket, and redemption-proof validation remain in place.
-
-- Simplified OAuth setup around the Remote's single sequential flow: explicit
-  phases replace setup ownership, generation tracking, setup locks, and redundant
-  flags. Public hooks and lifecycle helpers are preserved; abort/shutdown cleanup,
-  independent browser callback validation, and shared token refresh remain.
-
-- Public `prepare_oauth(selected_config)` and `continue_after_oauth(oauth_data)`
-  hooks for provider credential preparation and validated account finalization,
-  without overriding private OAuth/discovery routing. Returned reauthorization
-  configurations use transactional updates and preserve saved credentials on
-  failure; existing provider save hooks remain supported.
-
-- Setup `requires_oauth()` hook for local/cloud branches without overriding
-  discovery or bypassing dispatcher lifecycle management.
-- Public `get_device()`/`reconfigure_devices()` APIs and device prepare/apply hooks
-  to apply saved configuration live by default. Explicit `restart=True` quiesces
-  old work before a commit and reconnects through the normal lifecycle while
-  preserving subscription suspension/intent.
-- Optional provider-independent `OAuthTokenManager` with shared refresh work,
-  sync/async persistence, retained rotated tokens on save failure, serialized
-  validated replacements, and cancellation-safe operation cleanup.
-
-## v1.13.0-beta.4
-
-### Added
-
-- Configuration `snapshot()` and `commit_updates()` for independent staging and
-  atomic updates of one or several existing entries, publishing only after a
-  successful save. Custom backends can implement `_store_snapshot()`.
-
-- Opt-in OAuth relay callback listener with setup-owned sessions, automatic
-  authorization UI after preliminary forms, provider URL/exchange hooks, and an
-  integration-defined credentials value available on the setup object.
-- Dedicated Update OAuth authorization action with an integration-owned save
-  hook, plus manual start/close/restart helpers and cleanup on setup exit,
-  cancellation, expiry, and driver shutdown.
-
-### Fixed
-
-- Persist configuration through a flushed/fsynced temporary file and atomic
-  replacement, preserving existing file permissions, ownership, and symlinks.
-  Legacy calls retain in-place storage for filesystems that prohibit replacement;
-  opt-in transactions fail safely on those filesystems.
-- Avoid appending a duplicate entry or firing an add callback when updating an
-  existing entry fails to persist. Existing in-place update semantics remain.
+- Added opt-in browser-based OAuth sign-in with guided setup, a temporary callback
+  listener, and styled success/error pages. Supports direct connections and reverse proxies.
+- Flexible OAuth flows support account-only setup, local/cloud choices, optional
+  authorization before or after device discovery, and selection of account devices
+  or resources before saving, with duplicate protection.
+- Added an Update OAuth authorization action to renew credentials for existing
+  accounts without losing saved credentials when authorization fails.
+- Added a shared token manager for coordinated refresh and reliable persistence of
+  rotated tokens.
+- Improved configuration save safety and added helpers to apply validated credentials
+  and configuration updates live, with an optional device restart.
+- Fixed entity setters that could silently suppress updates. Sensor values and units,
+  and media positions and timestamps, now stay together when needed.
+- Improved standby, disconnect, and shutdown cleanup so one failure does not skip
+  other devices. Prevented late connections from registering removed devices.
 
 ## v1.12.5 - 2026-12-10
 

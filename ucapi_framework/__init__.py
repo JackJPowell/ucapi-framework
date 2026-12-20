@@ -173,4 +173,4 @@ __all__ = [
     "find_unused_activity_entities",
 ]
 
-__version__ = "1.9.1"
+__version__ = "1.13.0"
