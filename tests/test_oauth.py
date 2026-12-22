@@ -1484,3 +1484,51 @@ async def test_account_only_default_device_hooks_fail_only_when_called(resource_
         await resource_flow.query_device({})
     with pytest.raises(NotImplementedError, match="get_manual_entry_form"):
         resource_flow.get_manual_entry_form()
+
+
+@pytest.mark.parametrize("expert", ["false", "true"])
+async def test_advanced_intro_keeps_managed_oauth_routing(flow, relay, expert):
+    screen = await flow.handle_driver_setup(
+        DriverSetupRequest(reconfigure=False, setup_data={"uc.expert": expert})
+    )
+    if expert == "true":
+        assert flow._setup_step == SetupSteps.ADVANCED_OPTIONS
+        assert not relay.registrations
+        screen = await flow.handle_driver_setup(user(**{"uc.mode": "search"}))
+    assert flow._setup_step == SetupSteps.OAUTH
+    assert flow.oauth_session is not None and len(relay.registrations) == 1
+    assert any(setting["id"] == "oauth_link" for setting in screen.settings)
+    await callback(flow.oauth_session)
+    assert (
+        await flow.handle_driver_setup(user(oauth_action="continue"))
+    ).title == "Device"
+    assert flow.exchanges == 1
+
+
+async def test_custom_setup_action_can_enter_managed_oauth(flow, relay):
+    flow.get_additional_setup_actions = AsyncMock(
+        return_value=[
+            {"id": "custom_auth", "label": "Authorize account", "advanced_only": True}
+        ]
+    )
+
+    async def authorized(data):
+        return Config("account", "Custom account", data["token"])
+
+    async def handle(action, msg, *, reconfigure):
+        assert action == "custom_auth" and not reconfigure
+        return await flow.enter_oauth(on_complete=authorized)
+
+    flow.handle_setup_action = handle
+    await flow.handle_driver_setup(
+        DriverSetupRequest(reconfigure=False, setup_data={"uc.expert": "true"})
+    )
+    screen = await flow.handle_driver_setup(user(**{"uc.mode": "custom_auth"}))
+    assert flow._setup_step == SetupSteps.OAUTH
+    assert any(s["id"] == "oauth_link" for s in screen.settings)
+    assert len(relay.registrations) == 1
+    await callback(flow.oauth_session)
+    result = await flow.handle_driver_setup(user(oauth_action="continue"))
+    assert isinstance(result, SetupComplete)
+    assert flow.config.get("account").token == "new-token"
+    assert flow._custom_setup_action is None

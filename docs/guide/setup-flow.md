@@ -30,7 +30,174 @@ The optional `driver_id` parameter on the `BaseIntegrationDriver` enables enhanc
 
 This improves user experience during entity ID migrations by reducing the information users need to provide. See [Entity ID Migration](#entity-id-migration) for details.
 
-## Overview
+## Advanced setup entry (opt-in)
+
+To remove the mandatory restore question from ordinary setup, add this unchecked
+field to the existing `setup_data_schema.settings` array in your integration's
+`driver.json`:
+
+```json
+{
+  "id": "uc.expert",
+  "label": {"en": "Advanced setup"},
+  "field": {"checkbox": {"value": false}}
+}
+```
+
+Keep your existing intro content and bump the integration's driver version when
+adding the field. Core caches the intro schema until that version changes; a
+framework dependency upgrade alone cannot update an installed integration's intro.
+The checkbox uses a standard setup form, not a separate core expert-mode flag.
+See the [core setup protocol](https://github.com/unfoldedcircle/core-api/blob/main/doc/integration-driver/driver-setup.md)
+and [SDK intro-page guidance](https://github.com/unfoldedcircle/integration-rust-sdk/blob/main/docs/book/setup/index.md).
+
+The intro submits `uc.expert` in `DriverSetupRequest.setup_data`: `"true"` selects
+advanced setup and `"false"` selects normal setup. Boolean values are accepted too.
+If the field is absent, the framework retains the legacy restore question and
+menu field IDs, allowing integrations to migrate deliberately.
+
+| Context | Normal setup (`uc.expert=false`) | Advanced setup (`uc.expert=true`) |
+| --- | --- | --- |
+| Initial setup/reset | Existing pre-discovery, OAuth, discovery, or manual entry | Setup options: **Set up devices** or **Restore configuration** |
+| Reconfiguration | Usual Add/Update/Remove/Reset/OAuth/migration actions where applicable | Same actions, plus Backup and Restore |
+
+Choosing **Set up devices** rejoins the same normal routing. Add/Update retain their
+existing behavior; no separate discovery engine, manual-entry policy, or OAuth
+lifecycle is introduced. Integrations can inspect `self.advanced_setup` in existing
+hooks to offer extra fields:
+
+```python
+async def get_additional_configuration_screen(self, device_config, previous_input):
+    if not self.advanced_setup:
+        return None
+    return RequestUserInput("Advanced device settings", self.advanced_fields())
+```
+
+The property is a UI preference, not an authentication or permissions boundary.
+In the opted-in flow, Backup and Restore are omitted from normal reconfiguration;
+start setup again with Advanced setup selected to use them. Legacy integrations
+continue to offer them as before.
+
+### Adding custom menu actions
+
+Override `get_additional_setup_actions(reconfigure=...)` to add entries without
+replacing framework menus. Each entry has an `id`, a `label` (text or a localized
+mapping), and optional `advanced_only=True`. The framework strips the visibility
+flag before displaying the dropdown and does not modify your dictionaries.
+
+`reconfigure=False` identifies the initial/reset **Setup options** page, shown
+only when Advanced setup is selected. `reconfigure=True` identifies the
+reconfiguration menu, including legacy integrations. Non-advanced entries can
+appear in normal reconfiguration; advanced-only entries require
+`self.advanced_setup` to be True. This hook does not insert an extra menu into
+normal initial setup or the legacy restore question.
+
+```python
+async def get_additional_setup_actions(self, *, reconfigure):
+    return [
+        {
+            "id": "myintegration.diagnostics",
+            "label": {"en": "Connection diagnostics"},
+            "advanced_only": True,
+        }
+    ]
+
+
+async def handle_setup_action(self, action, msg, *, reconfigure):
+    if action == "myintegration.diagnostics":
+        if msg.input_values.get("diagnostics_done"):
+            return None  # Return to the menu, or continue initial setup.
+        report = await self.connection_diagnostics()
+        return RequestUserInput(
+            "Connection diagnostics",
+            [
+                {
+                    "id": "report",
+                    "label": {"en": "Result"},
+                    "field": {"label": {"value": {"en": report}}},
+                },
+                {
+                    "id": "diagnostics_done",
+                    "label": {"en": "Continue"},
+                    "field": {"checkbox": {"value": True}},
+                },
+            ],
+        )
+    return SetupError()
+```
+
+Use the context argument to return different actions in each menu. `choice` in the
+initial reconfiguration submission contains the selected saved device when one
+is present; custom action handlers own any device-selection validation they need.
+Keep any conversation-specific input on the setup object if it is needed later.
+
+The handler receives the same `action` and `reconfigure` values for subsequent
+custom form responses. Return:
+
+- `RequestUserInput` for another custom form.
+- None to resume ordinary device setup from the initial/reset menu, or return to
+  the reconfiguration menu with its options rebuilt.
+- `SetupComplete()` or `SetupError()` to end setup. No configuration is implicitly
+  saved by a custom action; use the existing persistence/runtime helpers as needed.
+
+Managed `enter_oauth()` can be returned from an action handler; the framework keeps
+its OAuth routing and cleanup, with the usual OAuth continuation return rules.
+Aborting a form or beginning another setup discards the custom action context.
+Unexpected handler exceptions produce a generic setup error without logging
+potentially sensitive exception text.
+
+IDs must be unique within a menu. `search`, `add`, `update`, `remove`, `reset`,
+`backup`, `restore`, `migrate`, and `oauth` are reserved, even when a particular
+built-in action is not currently displayed. Invalid or colliding declarations
+raise `ValueError`; prefixing custom IDs with the integration name avoids future
+collisions. Only custom actions offered on the current menu are dispatched, so
+submitting a hidden advanced action does not invoke its handler.
+
+### Migration notices and configuration preservation
+
+The existing `migration_required` and `migration_possible` field IDs and payloads
+are retained. When the restore question is skipped, the first normal setup form
+or advanced options/menu carries the marker instead. A required migration also
+gets a visible notice. Passing `previous_version` in `setup_data` still invokes
+the integration's migration check. The `get_restore_prompt_text()` customization
+continues to apply to the legacy prompt.
+
+This change deliberately preserves existing persistence semantics: initial setup
+and Reset still clear configuration at entry. Restore uses the existing backup
+validation and replacement implementation. Staging initial/reset configuration
+until successful completion is a separate change; Advanced setup does not make
+abort/reset transactional. Reconfiguration Backup does not clear configuration.
+
+### Integration Manager compatibility
+
+Manager detects the `uc.expert` intro field and selects its SDK-style backup
+protocol. Opted-in Python integrations therefore use these field IDs:
+
+| Purpose | Advanced-entry flow | Legacy flow |
+| --- | --- | --- |
+| Reconfiguration action | `uc.action` (e.g. `backup`, `restore`) | `action` |
+| Initial/reset setup choice | `uc.mode` (`search`, `restore`) | `restore_from_backup` |
+| Backup JSON textarea | `uc.config` | `backup_data` |
+| Restore JSON textarea | `uc.config` | `restore_data` |
+
+Other existing device action values and the `choice` device-selection field are
+unchanged. Opted-in requests also accept the old `action`/`restore_data` input keys
+for compatibility; output forms use the IDs above.
+
+The [Manager backup implementation](https://github.com/JackJPowell/uc-intg-manager/blob/main/intg-manager/backup_service.py)
+starts reconfiguration with `{"uc.expert": "true"}`, selects
+`{"uc.action": "backup"}`, reads `uc.config`, and aborts the read-only session.
+This sequence is covered by framework contract tests. Python's JSON backup format
+is unchanged. Restore can similarly select `{"uc.action": "restore"}` and submit
+the backup as `{"uc.config": "..."}`; invalid input redisplays the form.
+
+The published Manager backend reviewed for this implementation provides automatic
+backup, but no corresponding automated driver-restore routine was found. The
+framework form contract supports restore through a setup client; this does not
+add restore automation to Manager itself. A deployed end-to-end Manager/Remote
+test is still needed.
+
+## Legacy setup overview
 
 The setup flow follows this pattern:
 

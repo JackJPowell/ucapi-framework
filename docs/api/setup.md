@@ -12,6 +12,9 @@ The setup flow handles user interaction for device configuration and discovery.
         - __init__
         - create_handler
         - handle_driver_setup
+        - advanced_setup
+        - get_additional_setup_actions
+        - handle_setup_action
         - query_device
         - get_manual_entry_form
         - discover_devices

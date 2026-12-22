@@ -47,6 +47,19 @@ from .migration import (
 )
 
 _LOG = logging.getLogger(__name__)
+_RESERVED_SETUP_ACTIONS = frozenset(
+    {
+        "search",
+        "add",
+        "update",
+        "remove",
+        "reset",
+        "backup",
+        "restore",
+        "migrate",
+        "oauth",
+    }
+)
 
 # Type variable for device configuration
 ConfigT = TypeVar("ConfigT")
@@ -69,6 +82,8 @@ class SetupSteps(IntEnum):
     ERROR = 11
     OAUTH = 12
     OAUTH_CONFIGURATION = 13
+    ADVANCED_OPTIONS = 14
+    CUSTOM_ACTION = 15
 
 
 class _OAuthPhase(Enum):
@@ -138,6 +153,11 @@ class BaseSetupFlow(ABC, Generic[ConfigT]):
 
         self.show_migration_in_ui = show_migration_in_ui
         self._setup_step = SetupSteps.INIT
+        self._uses_advanced_setup = False
+        self._advanced_setup = False
+        self._setup_menu_actions: set[str] = set()
+        self._custom_setup_action: str | None = None
+        self._custom_setup_reconfigure = False
         self._add_mode = False
         self._pending_device_config: ConfigT | None = None  # For multi-screen flows
         self._selected_config_id: str | None = (
@@ -162,6 +182,119 @@ class BaseSetupFlow(ABC, Generic[ConfigT]):
         self._oauth_continuation: (
             Callable[[Any], Awaitable[ConfigT | SetupAction | None]] | None
         ) = None
+
+    @property
+    def advanced_setup(self) -> bool:
+        """Whether the current intro form selected Advanced setup (uc.expert).
+
+        Integrations opt in by adding an unchecked uc.expert checkbox to their
+        driver.json setup_data_schema. Requests without that field retain the
+        legacy restore prompt and backup/restore menu entries. This is a UI choice,
+        not an authorization boundary. Inspect it in ordinary setup hooks to show
+        integration-specific advanced fields.
+        """
+        return self._advanced_setup
+
+    async def get_additional_setup_actions(
+        self, *, reconfigure: bool
+    ) -> list[dict[str, Any]]:
+        """Add integration actions to the setup-options or reconfiguration menu.
+
+        Return dictionaries with a unique id, a label (text or localized mapping),
+        and optional advanced_only=True. Framework IDs are reserved in both menus.
+        reconfigure=False identifies the initial/reset advanced options page;
+        True identifies the reconfiguration menu, including legacy integrations.
+        Advanced-only entries are shown only when advanced_setup is True.
+        This hook describes options only; perform work in handle_setup_action().
+        """
+        return []
+
+    async def handle_setup_action(
+        self, action: str, msg: UserDataResponse, *, reconfigure: bool
+    ) -> SetupAction | None:
+        """Handle selection and subsequent form responses for a custom action.
+
+        action and reconfigure stay the same throughout the custom conversation.
+        Return RequestUserInput for another action form, SetupComplete/SetupError
+        to end setup, or None to resume ordinary initial setup / the reconfigure
+        menu. Returning None or SetupComplete does not persist a configuration.
+        Use existing config/runtime APIs when the action changes saved settings.
+        Managed enter_oauth() is also available, with its normal continuation rules.
+        No framework menu action is dispatched to this hook.
+        """
+        return SetupError(error_type=IntegrationSetupError.OTHER)
+
+    async def _additional_setup_actions(
+        self, *, reconfigure: bool
+    ) -> list[dict[str, Any]]:
+        self._setup_menu_actions.clear()
+        actions = await self.get_additional_setup_actions(reconfigure=reconfigure)
+        visible: list[dict[str, Any]] = []
+        visible_ids: set[str] = set()
+        seen: set[str] = set()
+        for item in actions:
+            if not isinstance(item, dict):
+                raise ValueError("Setup actions must be dictionaries")
+            action_id, label = item.get("id"), item.get("label")
+            if not isinstance(action_id, str) or not action_id.strip():
+                raise ValueError("Setup actions require nonempty string IDs")
+            if action_id in _RESERVED_SETUP_ACTIONS or action_id in seen:
+                raise ValueError(
+                    "Setup action IDs must be unique and not framework-reserved"
+                )
+            seen.add(action_id)
+            if isinstance(label, str):
+                label = {"en": label}
+            if (
+                not isinstance(label, dict)
+                or not label
+                or not all(
+                    isinstance(k, str) and isinstance(v, str) and v.strip()
+                    for k, v in label.items()
+                )
+            ):
+                raise ValueError("Setup actions require a text or localized label")
+            advanced_only = item.get("advanced_only", False)
+            if not isinstance(advanced_only, bool):
+                raise ValueError("Setup action advanced_only must be a boolean")
+            if not advanced_only or self.advanced_setup:
+                visible.append({"id": action_id, "label": dict(label)})
+                visible_ids.add(action_id)
+        self._setup_menu_actions = visible_ids
+        return visible
+
+    async def _run_setup_action(
+        self, action: str, msg: UserDataResponse, *, reconfigure: bool
+    ) -> SetupAction:
+        self._custom_setup_action = action
+        self._custom_setup_reconfigure = reconfigure
+        self._setup_menu_actions.clear()
+        self._setup_step = SetupSteps.CUSTOM_ACTION
+        try:
+            result = await self.handle_setup_action(
+                action, msg, reconfigure=reconfigure
+            )
+        except Exception:
+            # Action hooks may call provider libraries whose errors contain secrets.
+            _LOG.error("Integration setup action failed")
+            result = SetupError(error_type=IntegrationSetupError.OTHER)
+        if isinstance(result, RequestUserInput):
+            # Preserve any explicit transition made by the hook (e.g. enter_oauth).
+            return result
+        self._custom_setup_action = None
+        if result is None:
+            if reconfigure:
+                self._setup_step = SetupSteps.CONFIGURATION_MODE
+                return self._with_migration_notice(
+                    await self._build_configuration_mode_screen()
+                )
+            return await self._continue_device_setup()
+        if isinstance(result, (SetupComplete, SetupError)):
+            self._setup_step = SetupSteps.INIT
+            return result
+        _LOG.error("Setup action must return a setup action or None")
+        self._setup_step = SetupSteps.INIT
+        return SetupError(error_type=IntegrationSetupError.OTHER)
 
     @property
     def selected_config_id(self) -> str | None:
@@ -281,6 +414,8 @@ class BaseSetupFlow(ABC, Generic[ConfigT]):
         :return: Setup action on how to continue
         """
         if isinstance(msg, DriverSetupRequest):
+            self._custom_setup_action = None
+            self._setup_menu_actions.clear()
             self._setup_step = SetupSteps.INIT
             self._add_mode = False
             return await self._handle_driver_setup_request(msg)
@@ -288,6 +423,8 @@ class BaseSetupFlow(ABC, Generic[ConfigT]):
             _LOG.debug("Received setup form response")
             return await self._handle_user_data_response(msg)
         elif isinstance(msg, AbortDriverSetup):
+            self._custom_setup_action = None
+            self._setup_menu_actions.clear()
             _LOG.info("Setup was aborted with code: %s", msg.error)
             self._setup_step = SetupSteps.INIT
             self._selected_config_id = None
@@ -306,6 +443,14 @@ class BaseSetupFlow(ABC, Generic[ConfigT]):
         """
         reconfigure = msg.reconfigure
         _LOG.debug("Starting driver setup, reconfigure=%s", reconfigure)
+        setup_data = msg.setup_data or {}
+        self._uses_advanced_setup = "uc.expert" in setup_data
+        expert = setup_data.get("uc.expert", False)
+        self._advanced_setup = expert is True or (
+            isinstance(expert, str) and expert.strip().lower() == "true"
+        )
+        self._migration_required = None
+        self._previous_version = None
 
         # Check for migration requirement if previous_version is provided in setup_data
         # This allows programmatic detection (e.g., by manager) without requiring reconfigure mode
@@ -326,15 +471,15 @@ class BaseSetupFlow(ABC, Generic[ConfigT]):
 
         if reconfigure:
             self._setup_step = SetupSteps.CONFIGURATION_MODE
-            return await self._build_configuration_mode_screen()
+            return self._with_migration_notice(
+                await self._build_configuration_mode_screen()
+            )
 
         # Initial setup - clear configuration and ask about restore
         self.config.clear()
         self._pre_discovery_data = {}
 
-        # Ask if user wants to restore from backup
-        self._setup_step = SetupSteps.RESTORE_PROMPT
-        return await self._build_restore_prompt_screen()
+        return await self._start_initial_setup()
 
     async def _handle_user_data_response(self, msg: UserDataResponse) -> SetupAction:
         """
@@ -350,11 +495,30 @@ class BaseSetupFlow(ABC, Generic[ConfigT]):
         if self._pending_device_config is not None:
             return await self._handle_additional_configuration_response(msg)
 
-        if (
-            self._setup_step == SetupSteps.CONFIGURATION_MODE
-            and "action" in msg.input_values
+        if self._setup_step == SetupSteps.CONFIGURATION_MODE and (
+            "action" in msg.input_values
+            or (self._uses_advanced_setup and "uc.action" in msg.input_values)
         ):
             return await self._handle_configuration_mode(msg)
+
+        if self._setup_step == SetupSteps.CUSTOM_ACTION:
+            if self._custom_setup_action is None:
+                return SetupError(error_type=IntegrationSetupError.OTHER)
+            return await self._run_setup_action(
+                self._custom_setup_action,
+                msg,
+                reconfigure=self._custom_setup_reconfigure,
+            )
+
+        if self._setup_step == SetupSteps.ADVANCED_OPTIONS:
+            mode = msg.input_values.get("uc.mode")
+            if mode == "restore":
+                return await self._handle_restore()
+            if mode == "search":
+                return await self._continue_device_setup()
+            if mode in self._setup_menu_actions:
+                return await self._run_setup_action(mode, msg, reconfigure=False)
+            return await self._build_advanced_options_screen()
 
         if self._setup_step == SetupSteps.RESTORE_PROMPT:
             return await self._handle_restore_prompt_response(msg)
@@ -465,6 +629,15 @@ class BaseSetupFlow(ABC, Generic[ConfigT]):
                 }
             )
 
+        if self._uses_advanced_setup and not self.advanced_setup:
+            dropdown_actions = [
+                action
+                for action in dropdown_actions
+                if action["id"] not in ("backup", "restore")
+            ]
+
+        dropdown_actions.extend(await self._additional_setup_actions(reconfigure=True))
+
         return RequestUserInput(
             {"en": "Configuration mode"},
             [
@@ -485,7 +658,7 @@ class BaseSetupFlow(ABC, Generic[ConfigT]):
                             "items": dropdown_actions,
                         }
                     },
-                    "id": "action",
+                    "id": "uc.action" if self._uses_advanced_setup else "action",
                     "label": {"en": "Action"},
                 },
             ],
@@ -498,7 +671,16 @@ class BaseSetupFlow(ABC, Generic[ConfigT]):
         :param msg: User data response
         :return: Setup action
         """
-        action = msg.input_values["action"]
+        action = (
+            msg.input_values.get("uc.action") if self._uses_advanced_setup else None
+        )
+        action = action or msg.input_values.get("action")
+        if (
+            self._uses_advanced_setup
+            and not self.advanced_setup
+            and action in ("backup", "restore")
+        ):
+            return SetupError(error_type=IntegrationSetupError.OTHER)
 
         # Workaround for web-configurator not picking up first response
         await asyncio.sleep(1)
@@ -555,9 +737,7 @@ class BaseSetupFlow(ABC, Generic[ConfigT]):
                 self.config.clear()
                 self._pre_discovery_data = {}
 
-                # Ask if user wants to restore from backup
-                self._setup_step = SetupSteps.RESTORE_PROMPT
-                return await self._build_restore_prompt_screen()
+                return await self._start_initial_setup()
 
             case "backup":
                 return await self._handle_backup()
@@ -569,6 +749,8 @@ class BaseSetupFlow(ABC, Generic[ConfigT]):
                 return await self._handle_migration(msg)
 
             case _:
+                if action in self._setup_menu_actions:
+                    return await self._run_setup_action(action, msg, reconfigure=True)
                 _LOG.error("Invalid configuration action: %s", action)
                 return SetupError(error_type=IntegrationSetupError.OTHER)
 
@@ -812,6 +994,8 @@ class BaseSetupFlow(ABC, Generic[ConfigT]):
         self._reset_oauth(_OAuthPhase.INACTIVE)
         self._oauth_update_only = False
         self._oauth_continuation = None
+        self._custom_setup_action = None
+        self._setup_menu_actions.clear()
         self._pending_device_config = None
         self._selected_config_id = None
         self._pre_discovery_data = {}
@@ -1382,27 +1566,9 @@ class BaseSetupFlow(ABC, Generic[ConfigT]):
         # They're different if the subclass overrode it
         return this_method is not base_method
 
-    async def _build_restore_prompt_screen(self) -> RequestUserInput:
-        """
-        Build the restore prompt screen for initial setup.
-
-        This screen asks users if they want to restore from a backup
-        before proceeding with normal setup flow.
-
-        If migration is required (based on previous_version), adds a visible
-        notification field that both informs the user and provides metadata
-        for the integration manager.
-        """
-        prompt_text = await self.get_restore_prompt_text()
-
-        settings = [
-            {
-                "id": "info",
-                "label": {"en": "Integration Upgrade"},
-                "field": {"label": {"value": {"en": prompt_text}}},
-            },
-        ]
-
+    def _migration_settings(self) -> list[dict[str, Any]]:
+        """Keep the existing manager-facing migration field IDs and values."""
+        settings: list[dict[str, Any]] = []
         # Add migration data field if migration is required (for manager consumption)
         # Normal users won't see this since they don't provide previous_version
         if self._migration_required is True:
@@ -1430,6 +1596,104 @@ class BaseSetupFlow(ABC, Generic[ConfigT]):
                     },
                 }
             )
+
+        return settings
+
+    def _with_migration_notice(self, screen: RequestUserInput) -> RequestUserInput:
+        """Carry notices on the first real form instead of an extra restore page."""
+        settings = self._migration_settings()
+        existing_ids = {setting.get("id") for setting in screen.settings}
+        for setting in settings:
+            if setting["id"] not in existing_ids:
+                screen.settings.append(setting)
+        if self._migration_required is True and "migration_notice" not in existing_ids:
+            screen.settings.append(
+                {
+                    "id": "migration_notice",
+                    "label": {"en": "Integration upgrade"},
+                    "field": {
+                        "label": {
+                            "value": {
+                                "en": (
+                                    "This upgrade requires entity migration. Review this "
+                                    "integration's migration instructions before continuing."
+                                )
+                            }
+                        }
+                    },
+                }
+            )
+        return screen
+
+    async def _start_initial_setup(self) -> RequestUserInput:
+        """Use the new entry only for integrations whose intro submits uc.expert."""
+        if not self._uses_advanced_setup:
+            self._setup_step = SetupSteps.RESTORE_PROMPT
+            return await self._build_restore_prompt_screen()
+        if self.advanced_setup:
+            return await self._build_advanced_options_screen()
+        return await self._continue_device_setup()
+
+    async def _build_advanced_options_screen(self) -> RequestUserInput:
+        self._setup_step = SetupSteps.ADVANCED_OPTIONS
+        actions = [
+            {"id": "search", "label": {"en": "Set up devices"}},
+            {"id": "restore", "label": {"en": "Restore configuration"}},
+        ]
+        actions.extend(await self._additional_setup_actions(reconfigure=False))
+        return self._with_migration_notice(
+            RequestUserInput(
+                {"en": "Setup options"},
+                [
+                    {
+                        "id": "uc.mode",
+                        "label": {"en": "Action"},
+                        "field": {
+                            "dropdown": {
+                                "value": "search",
+                                "items": actions,
+                            }
+                        },
+                    }
+                ],
+            )
+        )
+
+    async def _continue_device_setup(self) -> RequestUserInput:
+        """Share pre-discovery/OAuth/discovery routing with the legacy entry."""
+        pre_discovery_screen = await self.get_pre_discovery_screen()
+        if pre_discovery_screen is not None:
+            self._setup_step = SetupSteps.PRE_DISCOVERY
+            screen = pre_discovery_screen
+        else:
+            self._setup_step = SetupSteps.DISCOVER
+            screen = await self._handle_discovery()
+        return (
+            self._with_migration_notice(screen) if self._uses_advanced_setup else screen
+        )
+
+    async def _build_restore_prompt_screen(self) -> RequestUserInput:
+        """
+        Build the restore prompt screen for initial setup.
+
+        This screen asks users if they want to restore from a backup
+        before proceeding with normal setup flow.
+
+        If migration is required (based on previous_version), adds a visible
+        notification field that both informs the user and provides metadata
+        for the integration manager.
+        """
+        prompt_text = await self.get_restore_prompt_text()
+
+        settings = [
+            {
+                "id": "info",
+                "label": {"en": "Integration Upgrade"},
+                "field": {"label": {"value": {"en": prompt_text}}},
+            },
+        ]
+
+        settings.extend(self._migration_settings())
 
         settings.append(
             {
@@ -1467,15 +1731,7 @@ class BaseSetupFlow(ABC, Generic[ConfigT]):
 
         _LOG.debug("User skipped restore, continuing with normal setup")
 
-        # Continue with normal flow - check if pre-discovery screen is needed
-        pre_discovery_screen = await self.get_pre_discovery_screen()
-        if pre_discovery_screen is not None:
-            self._setup_step = SetupSteps.PRE_DISCOVERY
-            return pre_discovery_screen
-
-        # No pre-discovery needed, go straight to discovery
-        self._setup_step = SetupSteps.DISCOVER
-        return await self._handle_discovery()
+        return await self._continue_device_setup()
 
     async def _handle_backup(self) -> RequestUserInput | SetupError:
         """
@@ -1506,7 +1762,9 @@ class BaseSetupFlow(ABC, Generic[ConfigT]):
                         },
                     },
                     {
-                        "id": "backup_data",
+                        "id": "uc.config"
+                        if self._uses_advanced_setup
+                        else "backup_data",
                         "label": {"en": "Configuration Data (copy this)"},
                         "field": {"textarea": {"value": config_json}},
                     },
@@ -1567,7 +1825,7 @@ class BaseSetupFlow(ABC, Generic[ConfigT]):
         # Add textarea for backup data
         fields.append(
             {
-                "id": "restore_data",
+                "id": "uc.config" if self._uses_advanced_setup else "restore_data",
                 "label": {"en": "Configuration Backup Data"},
                 "field": {"textarea": {"value": restore_data}},
             }
@@ -1584,7 +1842,11 @@ class BaseSetupFlow(ABC, Generic[ConfigT]):
         :param msg: User data response containing backup JSON
         :return: Setup action
         """
-        restore_data = msg.input_values.get("restore_data", "").strip()
+        restore_data = (
+            msg.input_values.get("uc.config", msg.input_values.get("restore_data", ""))
+            if self._uses_advanced_setup
+            else msg.input_values.get("restore_data", "")
+        ).strip()
 
         # Validate that data was provided
         if not restore_data:

@@ -1,5 +1,16 @@
 # Changelog
 
+## v1.14.0-beta.1
+
+- Optional Advanced setup entry through the intro page's `uc.expert` checkbox.
+  Normal setup goes directly to existing device/OAuth setup; advanced setup offers
+  device setup or restore and exposes backup/restore during reconfiguration.
+- Public `advanced_setup` property for integration-specific fields, preserved
+  migration notices, and Manager-compatible advanced backup/restore field IDs.
+  Integrations without the new intro field keep their existing setup flow.
+- Public hooks to add custom setup and reconfiguration actions, including
+  advanced-only entries and follow-up forms, without overriding private menus.
+
 ## v1.13.0 - 2026-12-20
 
 - Added opt-in browser-based OAuth sign-in with guided setup, a temporary callback
