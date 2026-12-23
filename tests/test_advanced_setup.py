@@ -69,6 +69,17 @@ def actions(screen, name="uc.action"):
     return {item["id"] for item in field(screen, name)["field"]["dropdown"]["items"]}
 
 
+def require_form_inputs(screen, inputs):
+    """Model core's required-input check before forwarding to the driver.
+
+    A dropdown default does not supply a missing key in an API submission.
+    Calling handle_driver_setup directly bypasses this validation layer.
+    """
+    for setting in screen.settings:
+        if "label" not in setting["field"]:
+            assert setting["id"] in inputs, f"Missing form input: {setting['id']}"
+
+
 @pytest.mark.parametrize(
     "expert,expected",
     [
@@ -139,13 +150,15 @@ async def test_manager_backup_and_restore_contract(flow):
     # selects uc.action=backup and reads uc.config before aborting the session.
     menu = await start(flow, "true", reconfigure=True)
     assert {"backup", "restore"} <= actions(menu)
+    require_form_inputs(menu, {"uc.action": "backup"})
     backup = await flow.handle_driver_setup(values(**{"uc.action": "backup"}))
     data = field(backup, "uc.config")["field"]["textarea"]["value"]
     assert json.loads(data) == [{"identifier": "saved", "name": "Saved"}]
     await flow.handle_driver_setup(AbortDriverSetup(error=IntegrationSetupError.OTHER))
     assert flow.config.snapshot() == original
     # Restore through the same generic setup form contract (no device choice).
-    await start(flow, "true", reconfigure=True)
+    menu = await start(flow, "true", reconfigure=True)
+    require_form_inputs(menu, {"uc.action": "restore"})
     restore = await flow.handle_driver_setup(values(**{"uc.action": "restore"}))
     assert field(restore, "uc.config")
     retry = await flow.handle_driver_setup(values(**{"uc.config": "invalid"}))
@@ -361,3 +374,43 @@ async def test_abort_and_new_request_discard_custom_conversation(flow):
     await start(flow, False, reconfigure=True)
     assert flow._custom_setup_action is None
     flow.handle_setup_action.assert_awaited_once()
+
+
+@pytest.mark.parametrize("action", ["update", "remove"])
+async def test_sdk_device_actions_ask_for_device_after_action_selection(flow, action):
+    flow.config.add_or_update(Config("first", "First"))
+    flow.config.add_or_update(Config("second", "Second"))
+    menu = await start(flow, True, reconfigure=True)
+    require_form_inputs(menu, {"uc.action": action})
+    page = await flow.handle_driver_setup(values(**{"uc.action": action}))
+    assert flow._setup_step == SetupSteps.CONFIGURATION_DEVICE
+    require_form_inputs(page, {"uc.device": "second"})
+    assert actions(page, "uc.device") == {"first", "second"}
+    assert len(flow.config.snapshot()) == 2
+    retry = await flow.handle_driver_setup(values(**{"uc.device": "missing"}))
+    assert field(retry, "uc.device") and len(flow.config.snapshot()) == 2
+    result = await flow.handle_driver_setup(values(**{"uc.device": "second"}))
+    if action == "update":
+        assert result.title == "Device" and flow.selected_config_id == "second"
+    else:
+        assert isinstance(result, SetupComplete)
+        assert flow.config.snapshot() == [Config("first", "First")]
+
+
+async def test_sdk_device_selection_is_cleared_on_abort_and_new_request(flow):
+    flow.config.add_or_update(Config("saved", "Saved"))
+    await start(flow, True, reconfigure=True)
+    await flow.handle_driver_setup(values(**{"uc.action": "remove"}))
+    await flow.handle_driver_setup(AbortDriverSetup(error=IntegrationSetupError.OTHER))
+    assert flow._configuration_device_action is None
+    menu = await start(flow, True, reconfigure=True)
+    require_form_inputs(menu, {"uc.action": "backup"})
+    assert flow.config.contains("saved")
+
+
+async def test_sdk_restore_without_saved_devices_does_not_require_device_choice(flow):
+    menu = await start(flow, True, reconfigure=True)
+    require_form_inputs(menu, {"uc.action": "restore"})
+    page = await flow.handle_driver_setup(values(**{"uc.action": "restore"}))
+    require_form_inputs(page, {"uc.config": "[]"})
+    assert field(page, "uc.config")

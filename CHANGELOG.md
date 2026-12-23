@@ -1,8 +1,15 @@
 # Changelog
 
+## v1.14.0-beta.2
+
+- Fixed Integration Manager backups failing with a missing `choice` field. The
+  Advanced Setup Flow reconfiguration menu now asks only for an action;
+  device-specific actions request their selection on a separate `uc.device` page. Legacy forms
+  are unchanged.
+
 ## v1.14.0-beta.1
 
-- Optional Advanced setup entry through the intro page's `uc.expert` checkbox.
+- Optional Advanced Setup Flow through the intro page's `uc.expert` checkbox.
   Normal setup goes directly to existing device/OAuth setup; advanced setup offers
   device setup or restore and exposes backup/restore during reconfiguration.
 - Public `advanced_setup` property for integration-specific fields, preserved

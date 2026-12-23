@@ -84,6 +84,7 @@ class SetupSteps(IntEnum):
     OAUTH_CONFIGURATION = 13
     ADVANCED_OPTIONS = 14
     CUSTOM_ACTION = 15
+    CONFIGURATION_DEVICE = 16
 
 
 class _OAuthPhase(Enum):
@@ -158,6 +159,7 @@ class BaseSetupFlow(ABC, Generic[ConfigT]):
         self._setup_menu_actions: set[str] = set()
         self._custom_setup_action: str | None = None
         self._custom_setup_reconfigure = False
+        self._configuration_device_action: str | None = None
         self._add_mode = False
         self._pending_device_config: ConfigT | None = None  # For multi-screen flows
         self._selected_config_id: str | None = (
@@ -185,7 +187,7 @@ class BaseSetupFlow(ABC, Generic[ConfigT]):
 
     @property
     def advanced_setup(self) -> bool:
-        """Whether the current intro form selected Advanced setup (uc.expert).
+        """Whether the current intro form selected the Advanced Setup Flow (uc.expert).
 
         Integrations opt in by adding an unchecked uc.expert checkbox to their
         driver.json setup_data_schema. Requests without that field retain the
@@ -415,6 +417,7 @@ class BaseSetupFlow(ABC, Generic[ConfigT]):
         """
         if isinstance(msg, DriverSetupRequest):
             self._custom_setup_action = None
+            self._configuration_device_action = None
             self._setup_menu_actions.clear()
             self._setup_step = SetupSteps.INIT
             self._add_mode = False
@@ -424,6 +427,7 @@ class BaseSetupFlow(ABC, Generic[ConfigT]):
             return await self._handle_user_data_response(msg)
         elif isinstance(msg, AbortDriverSetup):
             self._custom_setup_action = None
+            self._configuration_device_action = None
             self._setup_menu_actions.clear()
             _LOG.info("Setup was aborted with code: %s", msg.error)
             self._setup_step = SetupSteps.INIT
@@ -500,6 +504,23 @@ class BaseSetupFlow(ABC, Generic[ConfigT]):
             or (self._uses_advanced_setup and "uc.action" in msg.input_values)
         ):
             return await self._handle_configuration_mode(msg)
+
+        if self._setup_step == SetupSteps.CONFIGURATION_DEVICE:
+            action = self._configuration_device_action
+            if action is None:
+                return SetupError(error_type=IntegrationSetupError.OTHER)
+            choice = msg.input_values.get("uc.device", msg.input_values.get("choice"))
+            if not choice or not self.config.contains(choice):
+                return self._configuration_device_screen(action)
+            self._configuration_device_action = None
+            return await self._handle_configuration_mode(
+                UserDataResponse(
+                    input_values={
+                        "uc.action": action,
+                        "choice": choice,
+                    }
+                )
+            )
 
         if self._setup_step == SetupSteps.CUSTOM_ACTION:
             if self._custom_setup_action is None:
@@ -638,29 +659,62 @@ class BaseSetupFlow(ABC, Generic[ConfigT]):
 
         dropdown_actions.extend(await self._additional_setup_actions(reconfigure=True))
 
-        return RequestUserInput(
-            {"en": "Configuration mode"},
-            [
+        settings: list[dict[str, Any]] = []
+        if not self._uses_advanced_setup:
+            settings.append(
                 {
+                    "id": "choice",
+                    "label": {"en": "Configured Devices"},
                     "field": {
                         "dropdown": {
                             "value": dropdown_devices[0]["id"],
                             "items": dropdown_devices,
                         }
                     },
-                    "id": "choice",
-                    "label": {"en": "Configured Devices"},
+                }
+            )
+        # Core requires all input fields on a form, even when they have defaults.
+        # Advanced Setup Flow clients submit only uc.action here; ask for a device
+        # only afterward.
+        settings.append(
+            {
+                "id": "uc.action" if self._uses_advanced_setup else "action",
+                "label": {"en": "Action"},
+                "field": {
+                    "dropdown": {
+                        "value": dropdown_actions[0]["id"],
+                        "items": dropdown_actions,
+                    }
                 },
+            }
+        )
+        return RequestUserInput({"en": "Configuration mode"}, settings)
+
+    def _configuration_device_screen(
+        self, action: str
+    ) -> RequestUserInput | SetupError:
+        devices = [
+            {
+                "id": self.get_device_id(device),
+                "label": {"en": self.get_device_name(device)},
+            }
+            for device in self.config.all()
+        ]
+        if not devices:
+            self._configuration_device_action = None
+            return SetupError(error_type=IntegrationSetupError.OTHER)
+        self._configuration_device_action = action
+        self._setup_step = SetupSteps.CONFIGURATION_DEVICE
+        return RequestUserInput(
+            {"en": "Select configured device"},
+            [
                 {
+                    "id": "uc.device",
+                    "label": {"en": "Configured device"},
                     "field": {
-                        "dropdown": {
-                            "value": dropdown_actions[0]["id"],
-                            "items": dropdown_actions,
-                        }
+                        "dropdown": {"value": devices[0]["id"], "items": devices}
                     },
-                    "id": "uc.action" if self._uses_advanced_setup else "action",
-                    "label": {"en": "Action"},
-                },
+                }
             ],
         )
 
@@ -684,6 +738,14 @@ class BaseSetupFlow(ABC, Generic[ConfigT]):
 
         # Workaround for web-configurator not picking up first response
         await asyncio.sleep(1)
+
+        if (
+            self._uses_advanced_setup
+            and action in ("update", "remove", "oauth")
+            and "choice" not in msg.input_values
+            and (action != "oauth" or bool(list(self.config.all())))
+        ):
+            return self._configuration_device_screen(action)
 
         match action:
             case "oauth" if self.oauth_enabled:
@@ -995,6 +1057,7 @@ class BaseSetupFlow(ABC, Generic[ConfigT]):
         self._oauth_update_only = False
         self._oauth_continuation = None
         self._custom_setup_action = None
+        self._configuration_device_action = None
         self._setup_menu_actions.clear()
         self._pending_device_config = None
         self._selected_config_id = None

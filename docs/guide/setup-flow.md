@@ -30,7 +30,10 @@ The optional `driver_id` parameter on the `BaseIntegrationDriver` enables enhanc
 
 This improves user experience during entity ID migrations by reducing the information users need to provide. See [Entity ID Migration](#entity-id-migration) for details.
 
-## Advanced setup entry (opt-in)
+## Advanced Setup Flow (opt-in)
+
+The Advanced Setup Flow is a shared setup protocol that integrations can implement
+regardless of language or SDK.
 
 To remove the mandatory restore question from ordinary setup, add this unchecked
 field to the existing `setup_data_schema.settings` array in your integration's
@@ -48,8 +51,9 @@ Keep your existing intro content and bump the integration's driver version when
 adding the field. Core caches the intro schema until that version changes; a
 framework dependency upgrade alone cannot update an installed integration's intro.
 The checkbox uses a standard setup form, not a separate core expert-mode flag.
-See the [core setup protocol](https://github.com/unfoldedcircle/core-api/blob/main/doc/integration-driver/driver-setup.md)
-and [SDK intro-page guidance](https://github.com/unfoldedcircle/integration-rust-sdk/blob/main/docs/book/setup/index.md).
+See the [core setup protocol](https://github.com/unfoldedcircle/core-api/blob/main/doc/integration-driver/driver-setup.md).
+The [Rust SDK intro-page guidance](https://github.com/unfoldedcircle/integration-rust-sdk/blob/main/docs/book/setup/index.md)
+provides another implementation example of the shared flow.
 
 The intro submits `uc.expert` in `DriverSetupRequest.setup_data`: `"true"` selects
 advanced setup and `"false"` selects normal setup. Boolean values are accepted too.
@@ -126,9 +130,10 @@ async def handle_setup_action(self, action, msg, *, reconfigure):
     return SetupError()
 ```
 
-Use the context argument to return different actions in each menu. `choice` in the
-initial reconfiguration submission contains the selected saved device when one
-is present; custom action handlers own any device-selection validation they need.
+Use the context argument to return different actions in each menu. Legacy forms
+include `choice` in the initial reconfiguration submission. Advanced Setup Flow
+menus ask only for an action; custom handlers that need a device must return their own
+selection form and validate the selected ID.
 Keep any conversation-specific input on the setup object if it is needed later.
 
 The handler receives the same `action` and `reconfigure` values for subsequent
@@ -170,24 +175,33 @@ abort/reset transactional. Reconfiguration Backup does not clear configuration.
 
 ### Integration Manager compatibility
 
-Manager detects the `uc.expert` intro field and selects its SDK-style backup
-protocol. Opted-in Python integrations therefore use these field IDs:
+Manager detects the `uc.expert` intro field and selects the Advanced Setup Flow
+backup protocol. Opted-in Python integrations therefore use these field IDs:
 
-| Purpose | Advanced-entry flow | Legacy flow |
+| Purpose | Advanced Setup Flow | Legacy flow |
 | --- | --- | --- |
 | Reconfiguration action | `uc.action` (e.g. `backup`, `restore`) | `action` |
+| Device selection for Update/Remove/OAuth | Separate `uc.device` page when needed | `choice` on the action menu |
 | Initial/reset setup choice | `uc.mode` (`search`, `restore`) | `restore_from_backup` |
 | Backup JSON textarea | `uc.config` | `backup_data` |
 | Restore JSON textarea | `uc.config` | `restore_data` |
 
-Other existing device action values and the `choice` device-selection field are
-unchanged. Opted-in requests also accept the old `action`/`restore_data` input keys
-for compatibility; output forms use the IDs above.
+Existing device action values are unchanged. Opted-in requests also accept the old
+`action`/`restore_data` input keys and a combined action/`choice` submission for
+compatibility; output forms use the IDs above.
+
+The Advanced Setup Flow action menu contains no device dropdown. Core requires a
+submitted value for every input on a form, even when a dropdown has a default; including
+`choice` here would reject Manager's action-only backup request before reaching
+the driver. Update, Remove, and OAuth reauthorization (when saved entries exist)
+ask for `uc.device` afterward. Backup, Restore, Add, Reset, and migration do not
+require that unrelated selection.
 
 The [Manager backup implementation](https://github.com/JackJPowell/uc-intg-manager/blob/main/intg-manager/backup_service.py)
 starts reconfiguration with `{"uc.expert": "true"}`, selects
 `{"uc.action": "backup"}`, reads `uc.config`, and aborts the read-only session.
-This sequence is covered by framework contract tests. Python's JSON backup format
+This sequence is covered by framework contract tests that also check all declared
+input fields are present in each submitted page. Python's JSON backup format
 is unchanged. Restore can similarly select `{"uc.action": "restore"}` and submit
 the backup as `{"uc.config": "..."}`; invalid input redisplays the form.
 

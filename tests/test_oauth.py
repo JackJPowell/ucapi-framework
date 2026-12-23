@@ -1532,3 +1532,23 @@ async def test_custom_setup_action_can_enter_managed_oauth(flow, relay):
     assert isinstance(result, SetupComplete)
     assert flow.config.get("account").token == "new-token"
     assert flow._custom_setup_action is None
+
+
+async def test_sdk_oauth_action_selects_account_on_separate_form(flow, relay):
+    flow.config.add_or_update(Config("first", "First"))
+    flow.config.add_or_update(Config("second", "Second"))
+    menu = await flow.handle_driver_setup(
+        DriverSetupRequest(reconfigure=True, setup_data={"uc.expert": "true"})
+    )
+    assert [s["id"] for s in menu.settings] == ["uc.action"]
+    page = await flow.handle_driver_setup(user(**{"uc.action": "oauth"}))
+    assert any(s["id"] == "uc.device" for s in page.settings)
+    assert not relay.registrations
+    await flow.handle_driver_setup(user(**{"uc.device": "second"}))
+    assert flow.selected_config_id == "second" and len(relay.registrations) == 1
+    await callback(flow.oauth_session)
+    assert isinstance(
+        await flow.handle_driver_setup(user(oauth_action="continue")), SetupComplete
+    )
+    assert flow.config.get("second").token == "new-token"
+    assert flow.config.get("first").token == "old-token"
