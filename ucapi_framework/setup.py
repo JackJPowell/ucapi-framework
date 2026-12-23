@@ -187,7 +187,7 @@ class BaseSetupFlow(ABC, Generic[ConfigT]):
 
     @property
     def advanced_setup(self) -> bool:
-        """Whether the current intro form selected Advanced setup (uc.expert).
+        """Whether the current intro form selected the Advanced Setup Flow (uc.expert).
 
         Integrations opt in by adding an unchecked uc.expert checkbox to their
         driver.json setup_data_schema. Requests without that field retain the
@@ -674,7 +674,8 @@ class BaseSetupFlow(ABC, Generic[ConfigT]):
                 }
             )
         # Core requires all input fields on a form, even when they have defaults.
-        # SDK clients submit only uc.action here; ask for a device only afterward.
+        # Advanced Setup Flow clients submit only uc.action here; ask for a device
+        # only afterward.
         settings.append(
             {
                 "id": "uc.action" if self._uses_advanced_setup else "action",
