@@ -1,5 +1,12 @@
 # Changelog
 
+## v1.14.0-beta.2
+
+- Fixed Integration Manager backups failing with a missing `choice` field. The
+  SDK-style reconfiguration menu now asks only for an action; device-specific
+  actions request their selection on a separate `uc.device` page. Legacy forms
+  are unchanged.
+
 ## v1.14.0-beta.1
 
 - Optional Advanced setup entry through the intro page's `uc.expert` checkbox.

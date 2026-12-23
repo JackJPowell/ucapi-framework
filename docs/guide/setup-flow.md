@@ -126,9 +126,10 @@ async def handle_setup_action(self, action, msg, *, reconfigure):
     return SetupError()
 ```
 
-Use the context argument to return different actions in each menu. `choice` in the
-initial reconfiguration submission contains the selected saved device when one
-is present; custom action handlers own any device-selection validation they need.
+Use the context argument to return different actions in each menu. Legacy forms
+include `choice` in the initial reconfiguration submission. SDK-style menus ask
+only for an action; custom handlers that need a device must return their own
+selection form and validate the selected ID.
 Keep any conversation-specific input on the setup object if it is needed later.
 
 The handler receives the same `action` and `reconfigure` values for subsequent
@@ -176,18 +177,27 @@ protocol. Opted-in Python integrations therefore use these field IDs:
 | Purpose | Advanced-entry flow | Legacy flow |
 | --- | --- | --- |
 | Reconfiguration action | `uc.action` (e.g. `backup`, `restore`) | `action` |
+| Device selection for Update/Remove/OAuth | Separate `uc.device` page when needed | `choice` on the action menu |
 | Initial/reset setup choice | `uc.mode` (`search`, `restore`) | `restore_from_backup` |
 | Backup JSON textarea | `uc.config` | `backup_data` |
 | Restore JSON textarea | `uc.config` | `restore_data` |
 
-Other existing device action values and the `choice` device-selection field are
-unchanged. Opted-in requests also accept the old `action`/`restore_data` input keys
-for compatibility; output forms use the IDs above.
+Existing device action values are unchanged. Opted-in requests also accept the old
+`action`/`restore_data` input keys and a combined action/`choice` submission for
+compatibility; output forms use the IDs above.
+
+The SDK-style action menu contains no device dropdown. Core requires a submitted
+value for every input on a form, even when a dropdown has a default; including
+`choice` here would reject Manager's action-only backup request before reaching
+the driver. Update, Remove, and OAuth reauthorization (when saved entries exist)
+ask for `uc.device` afterward. Backup, Restore, Add, Reset, and migration do not
+require that unrelated selection.
 
 The [Manager backup implementation](https://github.com/JackJPowell/uc-intg-manager/blob/main/intg-manager/backup_service.py)
 starts reconfiguration with `{"uc.expert": "true"}`, selects
 `{"uc.action": "backup"}`, reads `uc.config`, and aborts the read-only session.
-This sequence is covered by framework contract tests. Python's JSON backup format
+This sequence is covered by framework contract tests that also check all declared
+input fields are present in each submitted page. Python's JSON backup format
 is unchanged. Restore can similarly select `{"uc.action": "restore"}` and submit
 the backup as `{"uc.config": "..."}`; invalid input redisplays the form.
 
