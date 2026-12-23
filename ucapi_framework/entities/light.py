@@ -113,9 +113,9 @@ class LightEntity(CommandDispatchMixin, light.Light, Entity):
         :param value: New state value
         :param update: If True, call entity.update() to push changes to Remote (default: True)
         """
-        self.attributes[light.Attributes.STATE] = value
-        if update:
-            self.update(self.attributes)
+        attributes: dict[str, Any] = {}
+        attributes[light.Attributes.STATE] = value
+        self._set_attributes(attributes, update=update)
 
     def set_hue(self, value: int | None, *, update: bool = False) -> None:
         """
@@ -124,9 +124,9 @@ class LightEntity(CommandDispatchMixin, light.Light, Entity):
         :param value: Hue (0-360)
         :param update: If True, call entity.update() to push changes to Remote (default: True)
         """
-        self.attributes[light.Attributes.HUE] = value
-        if update:
-            self.update(self.attributes)
+        attributes: dict[str, Any] = {}
+        attributes[light.Attributes.HUE] = value
+        self._set_attributes(attributes, update=update)
 
     def set_saturation(self, value: int | None, *, update: bool = False) -> None:
         """
@@ -135,9 +135,9 @@ class LightEntity(CommandDispatchMixin, light.Light, Entity):
         :param value: Saturation (0-100)
         :param update: If True, call entity.update() to push changes to Remote (default: True)
         """
-        self.attributes[light.Attributes.SATURATION] = value
-        if update:
-            self.update(self.attributes)
+        attributes: dict[str, Any] = {}
+        attributes[light.Attributes.SATURATION] = value
+        self._set_attributes(attributes, update=update)
 
     def set_brightness(self, value: int | None, *, update: bool = False) -> None:
         """
@@ -146,9 +146,9 @@ class LightEntity(CommandDispatchMixin, light.Light, Entity):
         :param value: Brightness (0-100)
         :param update: If True, call entity.update() to push changes to Remote (default: True)
         """
-        self.attributes[light.Attributes.BRIGHTNESS] = value
-        if update:
-            self.update(self.attributes)
+        attributes: dict[str, Any] = {}
+        attributes[light.Attributes.BRIGHTNESS] = value
+        self._set_attributes(attributes, update=update)
 
     def set_color_temperature(self, value: int | None, *, update: bool = False) -> None:
         """
@@ -157,9 +157,9 @@ class LightEntity(CommandDispatchMixin, light.Light, Entity):
         :param value: Color temperature in Kelvin
         :param update: If True, call entity.update() to push changes to Remote (default: True)
         """
-        self.attributes[light.Attributes.COLOR_TEMPERATURE] = value
-        if update:
-            self.update(self.attributes)
+        attributes: dict[str, Any] = {}
+        attributes[light.Attributes.COLOR_TEMPERATURE] = value
+        self._set_attributes(attributes, update=update)
 
     # ========================================================================
     # Bulk Update Helper
@@ -187,16 +187,16 @@ class LightEntity(CommandDispatchMixin, light.Light, Entity):
         :param color_temperature: Color temperature in Kelvin
         :param update: If True, call entity.update() once after all changes (default: True)
         """
+        attributes: dict[str, Any] = {}
         if state is not None:
-            self.attributes[light.Attributes.STATE] = state
+            attributes[light.Attributes.STATE] = state
         if hue is not None:
-            self.attributes[light.Attributes.HUE] = hue
+            attributes[light.Attributes.HUE] = hue
         if saturation is not None:
-            self.attributes[light.Attributes.SATURATION] = saturation
+            attributes[light.Attributes.SATURATION] = saturation
         if brightness is not None:
-            self.attributes[light.Attributes.BRIGHTNESS] = brightness
+            attributes[light.Attributes.BRIGHTNESS] = brightness
         if color_temperature is not None:
-            self.attributes[light.Attributes.COLOR_TEMPERATURE] = color_temperature
+            attributes[light.Attributes.COLOR_TEMPERATURE] = color_temperature
 
-        if update:
-            self.update(self.attributes)
+        self._set_attributes(attributes, update=update)

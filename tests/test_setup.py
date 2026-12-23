@@ -4,7 +4,7 @@
 import json
 from dataclasses import dataclass
 from typing import Any, cast
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from ucapi import (
@@ -2548,3 +2548,66 @@ class TestMigrationSetupPreflight:
         else:
             assert isinstance(result, SetupError)
             assert result.error_type == IntegrationSetupError.OTHER
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("additional", [False, True])
+@pytest.mark.parametrize("target", ["dev1", "renamed", "other"])
+async def test_final_update_identity_rules(
+    setup_flow, config_manager, additional, target
+):
+    original = DeviceConfigForTests("dev1", "Original", "192.168.1.1")
+    other = DeviceConfigForTests("other", "Other", "192.168.1.2")
+    config_manager.add_or_update(original)
+    config_manager.add_or_update(other)
+    before = config_manager.snapshot()
+    setup_flow._selected_config_id = "dev1"
+    setup_flow._await_setup_completion = AsyncMock()
+    config = DeviceConfigForTests(
+        "" if additional else target, "Updated", "192.168.1.3"
+    )
+    if additional:
+        setup_flow.get_additional_configuration_screen = AsyncMock(
+            return_value=RequestUserInput("Select resource", [])
+        )
+    result = await setup_flow._finalize_device_setup(config, {})
+    if additional:
+        assert isinstance(result, RequestUserInput)
+        assert config_manager.snapshot() == before
+        result = await setup_flow._handle_additional_configuration_response(
+            UserDataResponse(input_values={"identifier": target})
+        )
+    if target == "other":
+        assert isinstance(result, SetupError)
+        assert config_manager.snapshot() == before
+    else:
+        assert isinstance(result, SetupComplete)
+        assert config_manager.get(target).name == "Updated"
+        assert config_manager.get("other") == other
+        if target == "renamed":
+            assert not config_manager.contains("dev1")
+
+
+@pytest.mark.asyncio
+async def test_final_identifier_is_rechecked_when_additional_handler_replaces_config(
+    setup_flow, config_manager
+):
+    existing = DeviceConfigForTests("existing", "Existing", "192.168.1.1")
+    config_manager.add_or_update(existing)
+    setup_flow._add_mode = True
+    setup_flow.get_additional_configuration_screen = AsyncMock(
+        return_value=RequestUserInput("Select resource", [])
+    )
+    # A preliminary non-conflicting ID must not bypass the final duplicate check.
+    await setup_flow._finalize_device_setup(
+        DeviceConfigForTests("preliminary", "New", "192.168.1.2"), {}
+    )
+    setup_flow.handle_additional_configuration_response = AsyncMock(
+        return_value=DeviceConfigForTests("existing", "Replacement", "192.168.1.3")
+    )
+    result = await setup_flow._handle_additional_configuration_response(
+        UserDataResponse(input_values={})
+    )
+    assert isinstance(result, SetupError)
+    assert config_manager.get("existing") == existing
+    assert len(config_manager.snapshot()) == 1

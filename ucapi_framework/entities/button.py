@@ -85,6 +85,6 @@ class ButtonEntity(CommandDispatchMixin, button.Button, Entity):
         :param value: New state value (AVAILABLE or UNAVAILABLE)
         :param update: If True, call entity.update() to push changes to Remote (default: True)
         """
-        self.attributes[button.Attributes.STATE] = value
-        if update:
-            self.update(self.attributes)
+        attributes: dict[str, Any] = {}
+        attributes[button.Attributes.STATE] = value
+        self._set_attributes(attributes, update=update)

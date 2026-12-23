@@ -62,10 +62,3 @@ class NumberEntity(CommandDispatchMixin, number.Number, Entity):
         if value is not _UNSET:
             attributes[number.Attributes.VALUE] = value
         self._set_attributes(attributes, update=update)
-
-    def _set_attributes(self, attributes: dict[str, Any], *, update: bool) -> None:
-        # Publish before mutation: configured_entities may hold this same object.
-        pending = {**self.attributes, **attributes}
-        if update:
-            self.update(pending)
-        self.attributes.update(attributes)

@@ -20,6 +20,8 @@ The driver is the central coordinator for your integration, managing device life
         - on_subscribe_entities
         - on_unsubscribe_entities
         - add_configured_device
+        - get_device
+        - reconfigure_devices
         - setup_device_event_handlers
         - register_available_entities
         - on_device_connected
@@ -40,6 +42,10 @@ The driver is the central coordinator for your integration, managing device life
         - on_device_removed
 
 ## Helper Functions
+
+::: ucapi_framework.reconfiguration.DeviceReconfigurationResult
+
+::: ucapi_framework.reconfiguration.DeviceReconfigurationError
 
 ::: ucapi_framework.driver.create_entity_id
     options:

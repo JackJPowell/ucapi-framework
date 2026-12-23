@@ -296,6 +296,28 @@ class BaseDeviceInterface(ABC):
         """Return the device configuration."""
         return self._device_config
 
+    async def prepare_for_reconfiguration(self) -> None:
+        """Stop old work before the driver commits replacement configuration.
+
+        Override to quiesce integration-owned refresh tasks, then call super().
+        Do not mutate saved config or call back into driver reconfiguration here.
+        A failed commit reconnects using the existing configuration. This is a
+        reusable disconnect, not terminal shutdown of the device or its account.
+        Called only when reconfigure_devices(..., restart=True) is requested.
+        """
+        await self.disconnect()
+
+    async def apply_configuration(self, device_config: Any) -> None:
+        """Apply committed configuration, live unless restart=True was requested.
+
+        Override (calling super()) to rebuild cached clients or update a shared
+        account manager. If that requires disconnected clients, the caller must
+        request restart=True. No persistence occurs here. Identifier must stay stable.
+        A hook failure is reported separately from persistence and leaves the
+        device blocked from reconnecting until reconfiguration succeeds.
+        """
+        self._device_config = device_config
+
     @property
     def driver(self) -> Any | None:
         """
@@ -1266,6 +1288,10 @@ class WebSocketPollingDevice(WebSocketDevice, PollingDevice):
         the keep_polling_on_disconnect setting.
         """
         await self.disconnect(stop_polling=True)
+
+    async def prepare_for_reconfiguration(self) -> None:
+        """Stop both polling and WebSocket work before replacing credentials."""
+        await self.disconnect_all()
 
     @property
     def is_websocket_connected(self) -> bool:

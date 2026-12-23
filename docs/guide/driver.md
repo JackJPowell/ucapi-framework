@@ -34,6 +34,84 @@ Framework entity commands can optionally wait for startup and execute in device
 order. Enable this with `command_buffering=True`; see
 [Command Buffering](command-buffering.md) for limits, lifecycle behavior, and coverage.
 
+## Runtime Device Reconfiguration
+
+`driver.get_device(device_id)` returns the managed runtime instance (or None).
+Use `reconfigure_devices()` to apply committed credential/configuration changes
+without disconnecting by default:
+
+```python
+result = await driver.reconfigure_devices(
+    affected_ids,
+    commit=lambda: config.commit_updates(validated_replacements),
+)
+```
+
+The default (`restart=False`) runs the synchronous commit callback and updates
+runtime references through `apply_configuration(saved_config)`. It does not call
+the prepare hook, disconnect, suspend subscriptions, cancel background work, or
+attempt a connection. Connected devices continue operating with the new values;
+disconnected or suspended devices remain so. A failed commit leaves existing
+runtime references and connections unchanged. Commit callbacks must preserve saved
+configuration on failure. Commands for affected devices are gated during the apply
+hook, but polling and refresh work continue; choose restart mode if that work must
+be quiesced before a credential replacement.
+
+For a client rebuild or a connection that embeds credentials, request a restart:
+
+```python
+result = await driver.reconfigure_devices(
+    affected_ids,
+    commit=lambda: config.commit_updates(validated_replacements),
+    restart=True,
+)
+```
+
+Only restart mode temporarily suspends framework connection/initial-refresh/command
+work while retaining subscription intent. It calls each affected device's
+`prepare_for_reconfiguration()` before the commit callback. False or an exception
+raises `DeviceReconfigurationError` without applying new config; prepared devices
+resume their old configuration when the driver is active.
+
+After a successful save, `apply_configuration(saved_config)` updates each runtime
+reference. The base hook only replaces the config reference. Overrides must be
+safe for live changes in apply-only mode; if rebuilding cached clients or shared
+account managers requires a disconnect, callers must request `restart=True`.
+Override the prepare hook to stop integration-owned
+refresh tasks before committing, then call super. Hooks must not call back into
+driver reconfiguration or connect/wait for connection events themselves. The base
+prepare hook disconnects; hybrid WebSocket/polling devices stop both transports,
+regardless of their standby polling policy. These hooks are used only by this new
+API; ordinary disconnect, setup finalization, and existing config APIs retain
+their current behavior.
+
+In restart mode, connections use the usual shared connection path, outside the lifecycle lock so
+standby/shutdown can interrupt them. An already suspended driver remains suspended;
+changed clients reconnect on normal wake. Device IDs must stay stable and have
+saved configuration. Missing runtime instances are deferred, not created.
+Passing no commit callback applies configuration already saved by the caller;
+use the callback when old refresh work must stop before saving replacements.
+
+`DeviceReconfigurationResult` separates outcomes:
+
+| Field | Meaning |
+| --- | --- |
+| `committed` | Supplied callback returned True; False when no callback was supplied |
+| `applied` | Runtime apply hooks completed successfully |
+| `connected` | A requested restart's connection completed successfully; empty in apply-only mode |
+| `deferred` | Runtime instance absent/removed, or a requested restart's connection deferred by suspension |
+| `failed` | Apply hook or connection failed; saved credentials are not rolled back |
+
+Handle post-commit connection failures as runtime recovery, not failed authorization
+or a reason to exchange the same provider code again. Failed apply hooks block
+that client from automatic connections/commands until a successful reconfiguration
+retry, preventing a partially rebuilt client from using stale credentials. Removal
+clears this block. Cancelling a caller does not interrupt the underlying operation;
+driver shutdown drains it safely. The helper does not select accounts, validate
+credentials, or change entity definitions automatically. Failed live apply hooks
+also report the failure without forcibly disconnecting existing transports; the
+integration should recover or explicitly restart that client.
+
 ## Runtime Entity Definitions
 
 Remote standby and disconnect commands pause subscription processing and cancel

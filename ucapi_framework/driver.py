@@ -8,6 +8,7 @@ Provides common event handlers and device lifecycle management.
 """
 
 import asyncio
+import inspect
 import logging
 import os
 import sys
@@ -39,6 +40,8 @@ from ucapi import (
 
 from ucapi_framework.config import BaseConfigManager
 from .device import BaseDeviceInterface, DeviceEvents
+from .oauth import OAuthCallbackOptions
+from .reconfiguration import DeviceReconfigurationError, DeviceReconfigurationResult
 from .commands import (
     CommandBufferPolicy,
     CommandContext,
@@ -219,6 +222,7 @@ class BaseIntegrationDriver(Generic[DeviceT, ConfigT]):
         driver_id: str | None = None,
         *,
         command_buffering: bool | CommandBufferPolicy = False,
+        oauth_callbacks: OAuthCallbackOptions | None = None,
     ):
         """
         Initialize the integration driver.
@@ -237,12 +241,21 @@ class BaseIntegrationDriver(Generic[DeviceT, ConfigT]):
                                   waiting for framework entities. True uses the
                                   default CommandBufferPolicy; False preserves
                                   direct handler dispatch.
+        :param oauth_callbacks: Explicit OAuth callback listener options. None
+                                disables OAuth. The listener starts only when an
+                                active setup flow enters its authorization step.
         """
         self._loop = loop if loop is not None else asyncio.get_event_loop()
         self.api = uc.IntegrationAPI(self._loop)
         self._device_class = device_class
         self._require_connection_before_registry = require_connection_before_registry
         self.driver_id = driver_id
+        if oauth_callbacks is not None and not isinstance(
+            oauth_callbacks, OAuthCallbackOptions
+        ):
+            raise TypeError("oauth_callbacks must be OAuthCallbackOptions or None")
+        self.oauth_callbacks = oauth_callbacks
+        self._oauth_setup_flow: Any = None
         if not isinstance(command_buffering, (bool, CommandBufferPolicy)):
             raise TypeError(
                 "command_buffering must be a boolean or CommandBufferPolicy"
@@ -268,6 +281,8 @@ class BaseIntegrationDriver(Generic[DeviceT, ConfigT]):
             self._entity_classes = entity_classes
 
         self._device_instances: dict[str, DeviceT] = {}
+        self._reconfiguring_devices: set[str] = set()
+        self._device_reconfiguration_tasks: set[asyncio.Task] = set()
         # Keep subscription intent until entities are discovered. None identifies
         # direct calls to on_subscribe_entities() without a WebSocket client.
         self._entity_subscriptions: dict[str, set[Any]] = {}
@@ -320,6 +335,11 @@ class BaseIntegrationDriver(Generic[DeviceT, ConfigT]):
 
     async def _shutdown(self) -> None:
         try:
+            if self._oauth_setup_flow is not None:
+                try:
+                    await self._oauth_setup_flow._finish_oauth_setup()
+                except Exception:
+                    _LOG.exception("Failed to clean up OAuth setup during shutdown")
             async with self._remote_lifecycle_lock:
                 await self._suspend_subscriptions()
                 if self._command_dispatcher is not None:
@@ -343,6 +363,10 @@ class BaseIntegrationDriver(Generic[DeviceT, ConfigT]):
                 self._entity_subscriptions.clear()
                 self._subscription_refresh_tasks.clear()
                 self._device_connection_tasks.clear()
+            # Queued reconfiguration needs the lifecycle lock, so drain outside.
+            tasks = list(getattr(self, "_device_reconfiguration_tasks", ()))
+            if tasks:
+                await asyncio.gather(*tasks, return_exceptions=True)
         finally:
             self._shutdown_complete.set()
 
@@ -569,7 +593,10 @@ class BaseIntegrationDriver(Generic[DeviceT, ConfigT]):
 
     async def _connect_device(self, device: DeviceT) -> bool:
         """Share the complete connect override across wake and subscription paths."""
-        if self._subscriptions_suspended:
+        if (
+            self._subscriptions_suspended
+            or device.identifier in self._reconfiguring_devices
+        ):
             return False
         device_id = device.identifier
         pending = self._device_connection_tasks.get(device_id)
@@ -577,7 +604,10 @@ class BaseIntegrationDriver(Generic[DeviceT, ConfigT]):
             return await pending[1]
 
         async def connect() -> bool:
-            if self._subscriptions_suspended:
+            if (
+                self._subscriptions_suspended
+                or device_id in self._reconfiguring_devices
+            ):
                 return False
             return await device.connect()
 
@@ -656,8 +686,7 @@ class BaseIntegrationDriver(Generic[DeviceT, ConfigT]):
             if self._shutting_down:
                 return
             await self._suspend_subscriptions()
-            for device in list(self._device_instances.values()):
-                await device.disconnect()
+            await self._disconnect_devices()
 
     async def on_r2_enter_standby(self) -> None:
         """
@@ -671,8 +700,15 @@ class BaseIntegrationDriver(Generic[DeviceT, ConfigT]):
             if self._shutting_down:
                 return
             await self._suspend_subscriptions()
-            for device in list(self._device_instances.values()):
+            await self._disconnect_devices()
+
+    async def _disconnect_devices(self) -> None:
+        """A failed transport close must not skip the other devices."""
+        for device in list(self._device_instances.values()):
+            try:
                 await device.disconnect()
+            except Exception:
+                _LOG.exception("Failed to disconnect device %s", device.identifier)
 
     async def on_r2_exit_standby(self) -> None:
         """
@@ -1219,6 +1255,177 @@ class BaseIntegrationDriver(Generic[DeviceT, ConfigT]):
     # Device Lifecycle Management
     # ========================================================================
 
+    def get_device(self, device_id: str) -> DeviceT | None:
+        """Return a managed runtime device without accessing private storage."""
+        return self._device_instances.get(device_id)
+
+    async def reconfigure_devices(
+        self,
+        device_ids: Iterable[str],
+        *,
+        commit: Callable[[], bool] | None = None,
+        restart: bool = False,
+    ) -> DeviceReconfigurationResult:
+        """Apply saved config live, or explicitly stop/apply/reconnect devices.
+
+        By default, no disconnect, prepare hook, subscription suspension, or
+        connection attempt occurs. apply_configuration() must support live changes.
+        Set restart=True when cached clients/connections must be rebuilt, or old
+        refresh work must stop before saving. Only this mode calls the prepare
+        hook, suspends framework work, and reconnects active devices afterward.
+
+        commit is synchronous and must return True only after a safe save (e.g.
+        config.commit_updates()). On False/exception no new config is applied;
+        old devices resume when restart=True and active. With no callback, apply already committed
+        configuration. Refresh/save callbacks should not call this method: use it
+        for deliberate reauthorization/settings changes, not token rotation.
+
+        Subscription intent is preserved; an already suspended driver stays so.
+        Missing runtime instances are deferred, never implicitly created. Device
+        IDs must have saved config and cannot change. A cancelled caller does not
+        cancel the save/application operation. Post-commit application/connection
+        failures are returned separately and never roll back saved credentials.
+        """
+        if not isinstance(restart, bool):
+            raise TypeError("Reconfiguration restart must be a boolean")
+        ids = tuple(dict.fromkeys(device_ids))
+        if inspect.iscoroutinefunction(commit):
+            raise TypeError("Reconfiguration commit must be synchronous")
+        task = self._loop.create_task(self._reconfigure_devices(ids, commit, restart))
+        self._device_reconfiguration_tasks.add(task)
+
+        def finished(done: asyncio.Task) -> None:
+            self._device_reconfiguration_tasks.discard(done)
+            if not done.cancelled():
+                done.exception()
+
+        task.add_done_callback(finished)
+        return await asyncio.shield(task)
+
+    async def _reconfigure_devices(
+        self,
+        ids: tuple[str, ...],
+        commit: Callable[[], bool] | None,
+        restart: bool,
+    ) -> DeviceReconfigurationResult:
+        committed = False
+        applied: list[str] = []
+        failed: list[str] = []
+        deferred: list[str] = []
+        connections: dict[str, asyncio.Task] = {}
+        error: DeviceReconfigurationError | None = None
+        async with self._remote_lifecycle_lock:
+            if self._shutting_down:
+                raise DeviceReconfigurationError(
+                    "Cannot reconfigure after driver shutdown"
+                )
+            manager = self.config_manager
+            if manager is None or any(
+                not manager.contains(device_id) for device_id in ids
+            ):
+                raise DeviceReconfigurationError(
+                    "Reconfiguration requires existing saved device IDs"
+                )
+            devices = {
+                device_id: self._device_instances[device_id]
+                for device_id in ids
+                if device_id in self._device_instances
+            }
+            suspended = self._subscriptions_suspended
+            previously_blocked = self._reconfiguring_devices.intersection(ids)
+            attempted: list[str] = []
+            self._reconfiguring_devices.update(ids)
+            try:
+                if restart:
+                    await self._suspend_subscriptions()
+                    for device_id, device in devices.items():
+                        attempted.append(device_id)
+                        await device.prepare_for_reconfiguration()
+                if self._shutting_down:
+                    raise DeviceReconfigurationError(
+                        "Driver shutdown interrupted reconfiguration"
+                    )
+                if commit is not None:
+                    saved = commit()
+                    if inspect.iscoroutine(saved):
+                        saved.close()
+                    if saved is not True:
+                        raise DeviceReconfigurationError(
+                            "Could not commit replacement configuration"
+                        )
+                    committed = True
+                for device_id in ids:
+                    device = devices.get(device_id)
+                    if device is None:
+                        deferred.append(device_id)
+                        continue
+                    try:
+                        if self._device_instances.get(device_id) is not device:
+                            raise ValueError("Device was removed")
+                        configuration = manager.get(device_id)
+                        if configuration is None:
+                            raise ValueError("Configuration was removed")
+                        await device.apply_configuration(configuration)
+                        if self._device_instances.get(device_id) is not device:
+                            deferred.append(device_id)
+                            continue
+                        if device.identifier != device_id:
+                            raise ValueError("Device identifier changed")
+                        applied.append(device_id)
+                    except Exception:
+                        if self._device_instances.get(device_id) is device:
+                            failed.append(device_id)
+                        else:
+                            deferred.append(device_id)
+            except Exception:
+                error = DeviceReconfigurationError(
+                    "Could not prepare or commit device reconfiguration"
+                )
+            finally:
+                if error is not None:
+                    failed.extend(previously_blocked)
+                # A failed apply hook must not reconnect a partially rebuilt client.
+                self._reconfiguring_devices.difference_update(set(ids) - set(failed))
+                if restart and not suspended and not self._shutting_down:
+                    self._resume_subscriptions()
+                    for device_id in attempted:
+                        if (
+                            device_id not in failed
+                            and self._device_instances.get(device_id)
+                            is devices[device_id]
+                        ):
+                            connections[device_id] = self._start_subscription_work(
+                                self._connect_device(devices[device_id])
+                            )
+                elif restart:
+                    deferred.extend(
+                        device_id for device_id in attempted if device_id not in failed
+                    )
+        # Wait outside the lifecycle lock so standby/shutdown can cancel connects.
+        connected: list[str] = []
+        for device_id, task in connections.items():
+            try:
+                if await asyncio.shield(task):
+                    connected.append(device_id)
+                else:
+                    failed.append(device_id)
+            except asyncio.CancelledError:
+                current = asyncio.current_task()
+                if current is not None and current.cancelling():
+                    raise
+                deferred.append(device_id)
+            except Exception:
+                failed.append(device_id)
+        if error is not None:
+            raise error
+        return DeviceReconfigurationResult(
+            committed,
+            tuple(applied),
+            tuple(connected),
+            tuple(dict.fromkeys(deferred)),
+            tuple(dict.fromkeys(failed)),
+        )
+
     def add_configured_device(
         self, device_config: ConfigT, connect: bool = True
     ) -> None:
@@ -1266,6 +1473,12 @@ class BaseIntegrationDriver(Generic[DeviceT, ConfigT]):
         _LOG.debug("Connecting to device %s", device_id)
         if not await self._connect_device(device):
             _LOG.error("Failed to connect to device %s", device_id)
+            return False
+
+        if (
+            self._subscriptions_suspended
+            or self._device_instances.get(device_id) is not device
+        ):
             return False
 
         # Register entities after successful connection
@@ -1355,6 +1568,10 @@ class BaseIntegrationDriver(Generic[DeviceT, ConfigT]):
             if dispatcher is not None
             else now,
         )
+        if self._reconfiguring_devices:
+            owner = device or self.resolve_command_device(entity)
+            if owner is not None and owner.identifier in self._reconfiguring_devices:
+                return ucapi.StatusCodes.SERVICE_UNAVAILABLE
         if dispatcher is None or device is None:
             return await call_next(context)
         if self._subscriptions_suspended:
@@ -1395,6 +1612,7 @@ class BaseIntegrationDriver(Generic[DeviceT, ConfigT]):
             def valid() -> bool:
                 return (
                     not self._subscriptions_suspended
+                    and device.identifier not in self._reconfiguring_devices
                     and self._device_instances.get(device.identifier) is device
                     and self.api.available_entities.contains(context.entity_id)
                 )
@@ -1884,7 +2102,7 @@ class BaseIntegrationDriver(Generic[DeviceT, ConfigT]):
 
     async def _handle_device_connected(self, device_id: str) -> None:
         """Keep discovery and connection-triggered refresh cancellable too."""
-        if self._subscriptions_suspended:
+        if self._subscriptions_suspended or device_id in self._reconfiguring_devices:
             return
 
         device = self._device_instances.get(device_id)
@@ -2851,6 +3069,7 @@ class BaseIntegrationDriver(Generic[DeviceT, ConfigT]):
 
         :param device_id: Device identifier
         """
+        self._reconfiguring_devices.discard(device_id)
         for entity_id in list(self._entity_subscriptions):
             if self.device_from_entity_id(entity_id) == device_id:
                 self._forget_entity_subscription(entity_id)
@@ -2890,6 +3109,7 @@ class BaseIntegrationDriver(Generic[DeviceT, ConfigT]):
     def clear_devices(self) -> None:
         """Remove all configured devices."""
         _LOG.info("Clearing all configured devices")
+        self._reconfiguring_devices.clear()
         if self._command_dispatcher is not None:
             self._command_dispatcher.cancel_pending()
             self._command_connecting.clear()

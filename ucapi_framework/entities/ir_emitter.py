@@ -85,6 +85,6 @@ class IREmitterEntity(CommandDispatchMixin, ir_emitter.IREmitter, Entity):
         :param value: New state value (ON, UNAVAILABLE, UNKNOWN)
         :param update: If True, call entity.update() to push changes to Remote (default: True)
         """
-        self.attributes[ir_emitter.Attributes.STATE] = value
-        if update:
-            self.update(self.attributes)
+        attributes: dict[str, Any] = {}
+        attributes[ir_emitter.Attributes.STATE] = value
+        self._set_attributes(attributes, update=update)

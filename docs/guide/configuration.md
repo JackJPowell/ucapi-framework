@@ -98,6 +98,71 @@ Configuration is automatically persisted to disk:
 - **Atomic writes** prevent corruption
 - **Backup on changes** (optional)
 
+`store()` serializes the complete configuration before writing, writes and fsyncs
+a temporary file in the destination directory, then atomically replaces
+`config.json`. Serialization and write failures leave the previous file intact.
+Existing file permissions and ownership are preserved; new files follow the
+process umask. Symlink-based configurations update the target and preserve the
+link. Replacement requires write permission on the containing directory and a
+filesystem that supports replacing the target. Existing `store()`/CRUD calls
+retain an in-place write fallback, with a warning, when filesystem restrictions
+prevent replacement (such as a directly bind-mounted individual file or a
+writable file in a locked directory). This compatibility fallback has the original
+non-atomic behavior. `commit_updates()` never uses it: mount the configuration
+directory and allow replacement to use transactions safely.
+Temporary files are removed after failure when the filesystem permits cleanup.
+
+The parent directory is synced after replacement where supported. A failure of
+that final directory sync is logged but does not report an already committed save
+as rolled back. This is atomic replacement, not a multi-process locking mechanism.
+
+### Transactional Updates
+
+Use `snapshot()` and `commit_updates()` to replace credentials or other values
+without changing live configuration until persistence succeeds:
+
+```python
+from dataclasses import replace
+
+snapshot = config.snapshot()  # Independent copies, including nested data.
+updates = [
+    replace(entry, api_key=new_api_key)
+    for entry in snapshot
+    if entry.identifier in affected_device_ids
+]
+if not updates or not config.commit_updates(updates):
+    raise OSError("Could not save replacement credentials")
+```
+
+`commit_updates()` updates existing IDs only. It applies your
+`update_device_fields()` hook to independent staged copies and saves all changes
+in one file replacement. Unknown or duplicate IDs, invalid data, and write failures
+return `False` without changing live entries or the previous saved file. An empty
+update is a successful no-op. On success, only updated entries are replaced;
+unaffected entries retain their object identity. Inputs are copied, so later
+mutation of the caller's replacements cannot change the committed entries.
+
+Add/remove callbacks do not run for these updates. After success, refresh running
+devices' references to the changed configuration or arrange reconnection. Custom
+`update_device_fields()` hooks must only modify the supplied staged entry; external
+side effects cannot be rolled back. These synchronous calls do not coordinate
+concurrent writer processes or make arbitrary integration storage transactional.
+
+Existing `get()`, `all()`, `update()`, and callback semantics remain unchanged.
+`get()` returns a shallow dataclass copy; `all()` exposes live entries. Use
+`snapshot()` before changing nested lists or dictionaries. Legacy `update()` still
+mutates the original entry in place, even if saving fails; callers requiring
+rollback should adopt `commit_updates()`.
+
+Custom managers overriding `store()` must implement the new
+`_store_snapshot(devices)` hook or override `commit_updates()` before opting into
+transactions. Otherwise `commit_updates()` raises `NotImplementedError` to avoid
+bypassing custom serialization/storage. `_store_snapshot()` must write its
+candidate atomically without publishing it, changing live configuration, or
+invoking callbacks; return `True` only after committing and preserve previous
+saved data on failure. Base `store()` uses the same hook. Existing custom
+`store()` implementations continue to work for existing CRUD calls.
+
 ## Backup & Restore
 
 ### Export Configuration

@@ -8,9 +8,14 @@ Provides reusable device configuration storage and management.
 """
 
 import dataclasses
+from copy import deepcopy
+import errno
 import json
 import logging
 import os
+import secrets
+import stat
+from collections.abc import Iterable
 from typing import Any, Callable, Generic, Iterator, TypeVar, cast, get_args, get_origin
 
 _LOG = logging.getLogger(__name__)
@@ -19,6 +24,10 @@ _CFG_FILENAME = "config.json"
 
 # Type variable for device configuration - must be a dataclass
 DeviceT = TypeVar("DeviceT")
+
+
+class _AtomicWriteUnavailable(OSError):
+    """The filesystem permits legacy writes but may not permit replacement."""
 
 
 def get_config_path(default_path: str) -> str:
@@ -159,14 +168,82 @@ class BaseConfigManager(Generic[DeviceT]):
         :param device: Device configuration to add or update
         """
         device_id = self.get_device_id(device)
-        if not self.update(device):
+        existed = self.contains(device_id)
+        updated = self.update(device)
+        if not updated and not existed:
             _LOG.info("Adding new device to configuration: %s", device_id)
             self._config.append(device)
             self.store()
             if self._add_handler is not None:
                 self._add_handler(device)
-        else:
+        elif updated:
             _LOG.info("Updated existing device in configuration: %s", device_id)
+
+    def snapshot(self) -> list[DeviceT]:
+        """Return independent copies of every entry, including nested values.
+
+        Use these copies with commit_updates(). Existing get()/all() semantics
+        remain unchanged; in particular, get() only makes a shallow copy.
+        """
+        return [deepcopy(device) for device in self._config]
+
+    def commit_updates(self, devices: Iterable[DeviceT]) -> bool:
+        """Atomically persist replacement values for existing configuration IDs.
+
+        Stage independent copies and apply update_device_fields() to those copies.
+        Publish updated entries only after the entire file has been saved. Empty
+        updates are a successful no-op. Duplicate/unknown IDs and preparation or
+        persistence failures return False without changing live entries or disk.
+        Input objects must not have already mutated live config; use snapshot().
+
+        Successful updates replace the affected objects; unchanged entries retain
+        their identity. No add/remove callbacks fire. The caller must refresh any
+        device references or reconnect consumers after success. Callback/external
+        side effects in custom update_device_fields() implementations cannot be
+        rolled back: that hook must only modify the supplied staged entry.
+
+        Custom store() implementations must also implement _store_snapshot() (or
+        override this method), otherwise this opt-in API raises NotImplementedError
+        rather than bypassing custom persistence. Existing CRUD calls are unaffected.
+        This synchronous operation does not coordinate multiple writer processes.
+        """
+        if (
+            getattr(self.store, "__func__", None) is not BaseConfigManager.store
+            and type(self)._store_snapshot is BaseConfigManager._store_snapshot
+        ):
+            raise NotImplementedError(
+                "Custom store() requires an atomic _store_snapshot() or commit_updates() implementation"
+            )
+        try:
+            replacements: dict[str, DeviceT] = {}
+            for device in devices:
+                device_id = self.get_device_id(device)
+                if device_id in replacements:
+                    return False
+                replacements[device_id] = deepcopy(device)
+            if not replacements:
+                return True
+            current_ids = [self.get_device_id(device) for device in self._config]
+            if len(set(current_ids)) != len(
+                current_ids
+            ) or not replacements.keys() <= set(current_ids):
+                return False
+            candidate = self.snapshot()
+            published = list(self._config)
+            for index, device_id in enumerate(current_ids):
+                if device_id in replacements:
+                    self.update_device_fields(candidate[index], replacements[device_id])
+                    if self.get_device_id(candidate[index]) != device_id:
+                        return False
+                    published[index] = candidate[index]
+            if not self._store_snapshot(candidate):
+                return False
+        except (OSError, TypeError, ValueError, AttributeError):
+            # Serialization/hook exception text may include credentials.
+            _LOG.error("Could not prepare or persist configuration updates")
+            return False
+        self._config = published
+        return True
 
     def get(self, device_id: str) -> DeviceT | None:
         """
@@ -246,25 +323,118 @@ class BaseConfigManager(Generic[DeviceT]):
         :return: True if the configuration could be saved
         """
         try:
-            # Ensure directory exists
-            os.makedirs(self._data_path, exist_ok=True)
-
-            with open(self._cfg_file_path, "w+", encoding="utf-8") as f:
-                json.dump(self._config, f, ensure_ascii=False, cls=_EnhancedJSONEncoder)
-                # Explicitly flush to OS buffer and sync to disk
-                # Critical for Docker volumes to ensure data persistence
-                f.flush()
-                os.fsync(f.fileno())
-
-            _LOG.debug(
-                "Stored %d device(s) to configuration file: %s",
-                len(self._config),
-                self._cfg_file_path,
+            return self._store_snapshot(self._config)
+        except _AtomicWriteUnavailable:
+            # Preserve writable-file deployments such as individual bind mounts.
+            # commit_updates() never uses this non-atomic compatibility fallback.
+            _LOG.warning(
+                "Atomic config replacement unavailable; using legacy in-place storage"
             )
-            return True
+            payload = json.dumps(
+                self._config, ensure_ascii=False, cls=_EnhancedJSONEncoder
+            )
+            try:
+                with open(self._cfg_file_path, "w+", encoding="utf-8") as stream:
+                    stream.write(payload)
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                return True
+            except OSError as err:
+                _LOG.error("Cannot write the config file: %s", err)
+                return False
+
+    def _store_snapshot(self, devices: list[DeviceT]) -> bool:
+        """Persist a candidate without publishing or mutating live configuration.
+
+        Custom persistence backends may override this hook, but must preserve the
+        previous saved data on failure and return True only after committing. It
+        is shared by store() and commit_updates(); it must not invoke callbacks.
+        """
+        # Serialize before touching any file. Preserve store()'s existing behavior
+        # of raising serialization errors, while commit_updates() returns False.
+        temporary: str | None = None
+        descriptor: int | None = None
+        stage = "create"
+        try:
+            payload = json.dumps(devices, ensure_ascii=False, cls=_EnhancedJSONEncoder)
+            os.makedirs(self._data_path, exist_ok=True)
+            # Preserve symlink-based deployments: replace the target, not the link.
+            target = os.path.realpath(self._cfg_file_path)
+            directory = os.path.dirname(target)
+            try:
+                metadata = os.stat(target)
+            except FileNotFoundError:
+                metadata = None
+            temporary_path = os.path.join(
+                directory, f".{_CFG_FILENAME}.{secrets.token_hex(16)}.tmp"
+            )
+            # Exclusive creation in the destination directory gives replacement
+            # same-filesystem atomicity and the existing new-file umask behavior.
+            descriptor = os.open(
+                temporary_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666
+            )
+            temporary = temporary_path
+            stream = open(descriptor, "w", encoding="utf-8")
+            descriptor = None  # stream now owns the descriptor, even on failure.
+            with stream:
+                stage = "metadata"
+                if metadata is not None:
+                    created = os.fstat(stream.fileno())
+                    if (created.st_uid, created.st_gid) != (
+                        metadata.st_uid,
+                        metadata.st_gid,
+                    ):
+                        os.fchown(stream.fileno(), metadata.st_uid, metadata.st_gid)
+                    if hasattr(os, "fchmod"):
+                        os.fchmod(stream.fileno(), stat.S_IMODE(metadata.st_mode))
+                    else:
+                        os.chmod(temporary, stat.S_IMODE(metadata.st_mode))
+                stage = "write"
+                stream.write(payload)
+                stream.flush()
+                os.fsync(stream.fileno())
+            stage = "replace"
+            os.replace(temporary, target)
+            temporary = None
         except OSError as err:
+            if stage in ("create", "metadata", "replace") and err.errno in (
+                errno.EACCES,
+                errno.EPERM,
+                errno.EBUSY,
+                errno.EROFS,
+                errno.EXDEV,
+                errno.ENOTSUP,
+            ):
+                raise _AtomicWriteUnavailable from err
             _LOG.error("Cannot write the config file: %s", err)
             return False
+        finally:
+            if descriptor is not None:
+                os.close(descriptor)
+            if temporary is not None:
+                try:
+                    os.unlink(temporary)
+                except FileNotFoundError:
+                    pass
+                except OSError:
+                    _LOG.warning("Could not remove temporary configuration file")
+        # Replacement is the commit point. A directory-sync error cannot be
+        # reported as rollback: the new file is already visible. Best effort
+        # directory sync improves crash durability on filesystems supporting it.
+        try:
+            descriptor = os.open(directory, os.O_RDONLY)
+            try:
+                os.fsync(descriptor)
+            finally:
+                os.close(descriptor)
+        except OSError:
+            _LOG.warning("Configuration saved, but could not sync its directory")
+        _LOG.debug(
+            "Stored %d device(s) to configuration file: %s",
+            len(devices),
+            self._cfg_file_path,
+        )
+        return True
 
     def load(self) -> bool:
         """

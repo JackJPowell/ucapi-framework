@@ -116,9 +116,9 @@ class SelectEntity(CommandDispatchMixin, select.Select, Entity):
         :param value: New state value (ON, UNAVAILABLE, UNKNOWN)
         :param update: If True, call entity.update() to push changes to Remote (default: True)
         """
-        self.attributes[select.Attributes.STATE] = value
-        if update:
-            self.update(self.attributes)
+        attributes: dict[str, Any] = {}
+        attributes[select.Attributes.STATE] = value
+        self._set_attributes(attributes, update=update)
 
     def set_current_option(self, value: str | None, *, update: bool = False) -> None:
         """
@@ -127,9 +127,9 @@ class SelectEntity(CommandDispatchMixin, select.Select, Entity):
         :param value: Option string
         :param update: If True, call entity.update() to push changes to Remote (default: True)
         """
-        self.attributes[select.Attributes.CURRENT_OPTION] = value
-        if update:
-            self.update(self.attributes)
+        attributes: dict[str, Any] = {}
+        attributes[select.Attributes.CURRENT_OPTION] = value
+        self._set_attributes(attributes, update=update)
 
     def set_options(self, value: list[str] | None, *, update: bool = False) -> None:
         """
@@ -138,9 +138,9 @@ class SelectEntity(CommandDispatchMixin, select.Select, Entity):
         :param value: List of option strings
         :param update: If True, call entity.update() to push changes to Remote (default: True)
         """
-        self.attributes[select.Attributes.OPTIONS] = value
-        if update:
-            self.update(self.attributes)
+        attributes: dict[str, Any] = {}
+        attributes[select.Attributes.OPTIONS] = value
+        self._set_attributes(attributes, update=update)
 
     # ========================================================================
     # Bulk Update Helper
@@ -164,12 +164,12 @@ class SelectEntity(CommandDispatchMixin, select.Select, Entity):
         :param options: List of available options
         :param update: If True, call entity.update() once after all changes (default: True)
         """
+        attributes: dict[str, Any] = {}
         if state is not None:
-            self.attributes[select.Attributes.STATE] = state
+            attributes[select.Attributes.STATE] = state
         if current_option is not None:
-            self.attributes[select.Attributes.CURRENT_OPTION] = current_option
+            attributes[select.Attributes.CURRENT_OPTION] = current_option
         if options is not None:
-            self.attributes[select.Attributes.OPTIONS] = options
+            attributes[select.Attributes.OPTIONS] = options
 
-        if update:
-            self.update(self.attributes)
+        self._set_attributes(attributes, update=update)

@@ -103,9 +103,9 @@ class CoverEntity(CommandDispatchMixin, cover.Cover, Entity):
         :param value: New state value
         :param update: If True, call entity.update() to push changes to Remote (default: True)
         """
-        self.attributes[cover.Attributes.STATE] = value
-        if update:
-            self.update(self.attributes)
+        attributes: dict[str, Any] = {}
+        attributes[cover.Attributes.STATE] = value
+        self._set_attributes(attributes, update=update)
 
     def set_position(self, value: int | None, *, update: bool = False) -> None:
         """
@@ -114,9 +114,9 @@ class CoverEntity(CommandDispatchMixin, cover.Cover, Entity):
         :param value: Position (0=closed, 100=fully open)
         :param update: If True, call entity.update() to push changes to Remote (default: True)
         """
-        self.attributes[cover.Attributes.POSITION] = value
-        if update:
-            self.update(self.attributes)
+        attributes: dict[str, Any] = {}
+        attributes[cover.Attributes.POSITION] = value
+        self._set_attributes(attributes, update=update)
 
     def set_tilt_position(self, value: int | None, *, update: bool = False) -> None:
         """
@@ -125,9 +125,9 @@ class CoverEntity(CommandDispatchMixin, cover.Cover, Entity):
         :param value: Tilt position (0=closed, 100=fully open)
         :param update: If True, call entity.update() to push changes to Remote (default: True)
         """
-        self.attributes[cover.Attributes.TILT_POSITION] = value
-        if update:
-            self.update(self.attributes)
+        attributes: dict[str, Any] = {}
+        attributes[cover.Attributes.TILT_POSITION] = value
+        self._set_attributes(attributes, update=update)
 
     # ========================================================================
     # Bulk Update Helper
@@ -151,12 +151,12 @@ class CoverEntity(CommandDispatchMixin, cover.Cover, Entity):
         :param tilt_position: Tilt position (0=closed, 100=fully open)
         :param update: If True, call entity.update() once after all changes (default: True)
         """
+        attributes: dict[str, Any] = {}
         if state is not None:
-            self.attributes[cover.Attributes.STATE] = state
+            attributes[cover.Attributes.STATE] = state
         if position is not None:
-            self.attributes[cover.Attributes.POSITION] = position
+            attributes[cover.Attributes.POSITION] = position
         if tilt_position is not None:
-            self.attributes[cover.Attributes.TILT_POSITION] = tilt_position
+            attributes[cover.Attributes.TILT_POSITION] = tilt_position
 
-        if update:
-            self.update(self.attributes)
+        self._set_attributes(attributes, update=update)

@@ -1,5 +1,41 @@
 # Changelog
 
+## v1.14.0-beta.2
+
+- Fixed Integration Manager backups failing with a missing `choice` field. The
+  Advanced Setup Flow reconfiguration menu now asks only for an action;
+  device-specific actions request their selection on a separate `uc.device` page. Legacy forms
+  are unchanged.
+
+## v1.14.0-beta.1
+
+- Optional Advanced Setup Flow through the intro page's `uc.expert` checkbox.
+  Normal setup goes directly to existing device/OAuth setup; advanced setup offers
+  device setup or restore and exposes backup/restore during reconfiguration.
+- Public `advanced_setup` property for integration-specific fields, preserved
+  migration notices, and Manager-compatible advanced backup/restore field IDs.
+  Integrations without the new intro field keep their existing setup flow.
+- Public hooks to add custom setup and reconfiguration actions, including
+  advanced-only entries and follow-up forms, without overriding private menus.
+
+## v1.13.0 - 2026-12-20
+
+- Added opt-in browser-based OAuth sign-in with guided setup, a temporary callback
+  listener, and styled success/error pages. Supports direct connections and reverse proxies.
+- Flexible OAuth flows support account-only setup, local/cloud choices, optional
+  authorization before or after device discovery, and selection of account devices
+  or resources before saving, with duplicate protection.
+- Added an Update OAuth authorization action to renew credentials for existing
+  accounts without losing saved credentials when authorization fails.
+- Added a shared token manager for coordinated refresh and reliable persistence of
+  rotated tokens.
+- Improved configuration save safety and added helpers to apply validated credentials
+  and configuration updates live, with an optional device restart.
+- Fixed entity setters that could silently suppress updates. Sensor values and units,
+  and media positions and timestamps, now stay together when needed.
+- Improved standby, disconnect, and shutdown cleanup so one failure does not skip
+  other devices. Prevented late connections from registering removed devices.
+
 ## v1.12.5 - 2026-12-10
 
 ### Added

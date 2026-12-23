@@ -20,6 +20,20 @@ See ucapi_framework.discovery module documentation for details.
 
 from .driver import BaseIntegrationDriver, create_entity_id, EntitySource
 from .setup import BaseSetupFlow, SetupSteps
+from .oauth import (
+    OAuthCallbackError,
+    OAuthCallbackOptions,
+    OAuthCallbackResult,
+    OAuthCallbackSession,
+)
+from .tokens import (
+    OAuthTokenManager,
+    OAuthTokenError,
+    OAuthTokenRefreshError,
+    OAuthTokenPersistenceError,
+    OAuthReauthorizationRequired,
+)
+from .reconfiguration import DeviceReconfigurationError, DeviceReconfigurationResult
 from .config import BaseConfigManager, get_config_path
 from .entity import Entity
 from .commands import (
@@ -90,6 +104,17 @@ __all__ = [
     "BaseIntegrationDriver",
     "BaseSetupFlow",
     "SetupSteps",
+    "OAuthCallbackError",
+    "OAuthCallbackOptions",
+    "OAuthCallbackResult",
+    "OAuthCallbackSession",
+    "OAuthTokenManager",
+    "OAuthTokenError",
+    "OAuthTokenRefreshError",
+    "OAuthTokenPersistenceError",
+    "OAuthReauthorizationRequired",
+    "DeviceReconfigurationError",
+    "DeviceReconfigurationResult",
     "BaseConfigManager",
     "get_config_path",
     "Entity",
@@ -148,4 +173,4 @@ __all__ = [
     "find_unused_activity_entities",
 ]
 
-__version__ = "1.9.1"
+__version__ = "1.13.0"
