@@ -1,5 +1,14 @@
 # Changelog
 
+## v1.14.2
+
+- Improved entity migration to check all configured entities and activities,
+  including inactive activities, and apply only relevant entity mappings.
+- Added clearer messages for missing destination entities and retry support when
+  Remote lookups fail, stopping before any activity updates.
+- Added public `prepare_migration()` and `MigrationLookupError` helpers for custom
+  migration flows. Activity updates preserve unrelated references and customizations.
+
 ## v1.14.0
 
 - Optional Advanced Setup Flow through the intro page's `uc.expert` checkbox.

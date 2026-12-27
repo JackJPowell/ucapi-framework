@@ -617,6 +617,7 @@ class TestUpdateActivityOnRemote:
         mock_response = AsyncMock()
         mock_response.status = 200
         mock_response.text = AsyncMock(return_value="OK")
+        mock_response.headers = {}
         mock_response.__aenter__ = AsyncMock(return_value=mock_response)
         mock_response.__aexit__ = AsyncMock(return_value=None)
 
@@ -651,6 +652,7 @@ class TestUpdateActivityOnRemote:
         mock_response = AsyncMock()
         mock_response.status = 500
         mock_response.text = AsyncMock(return_value="Internal Server Error")
+        mock_response.headers = {}
         mock_response.__aenter__ = AsyncMock(return_value=mock_response)
         mock_response.__aexit__ = AsyncMock(return_value=None)
 
@@ -671,6 +673,7 @@ class TestUpdateActivityOnRemote:
         mock_session = MagicMock()
         mock_response = AsyncMock()
         mock_response.status = 200
+        mock_response.headers = {}
         mock_response.__aenter__ = AsyncMock(return_value=mock_response)
         mock_response.__aexit__ = AsyncMock(return_value=None)
 
@@ -697,6 +700,7 @@ class TestUpdateActivityOnRemote:
         main_response = AsyncMock()
         main_response.status = 200
         main_response.text = AsyncMock(return_value="")
+        main_response.headers = {}
         main_response.__aenter__ = AsyncMock(return_value=main_response)
         main_response.__aexit__ = AsyncMock(return_value=None)
 
@@ -704,6 +708,7 @@ class TestUpdateActivityOnRemote:
         button_response = AsyncMock()
         button_response.status = 500
         button_response.text = AsyncMock(return_value="")
+        button_response.headers = {}
         button_response.__aenter__ = AsyncMock(return_value=button_response)
         button_response.__aexit__ = AsyncMock(return_value=None)
 
@@ -711,6 +716,7 @@ class TestUpdateActivityOnRemote:
         page_response = AsyncMock()
         page_response.status = 200
         page_response.text = AsyncMock(return_value="")
+        page_response.headers = {}
         page_response.__aenter__ = AsyncMock(return_value=page_response)
         page_response.__aexit__ = AsyncMock(return_value=None)
 
@@ -734,11 +740,13 @@ class TestUpdateActivityOnRemote:
         # Main activity and buttons succeed, page fails
         success_response = AsyncMock()
         success_response.status = 200
+        success_response.headers = {}
         success_response.__aenter__ = AsyncMock(return_value=success_response)
         success_response.__aexit__ = AsyncMock(return_value=None)
 
         fail_response = AsyncMock()
         fail_response.status = 404
+        fail_response.headers = {}
         fail_response.__aenter__ = AsyncMock(return_value=fail_response)
         fail_response.__aexit__ = AsyncMock(return_value=fail_response)
 
@@ -795,8 +803,9 @@ class TestUpdateActivityOnRemote:
         # Mock successful activity update
         activity_response = AsyncMock()
         activity_response.status = 200
+        activity_response.headers = {}
         activity_response.__aenter__ = AsyncMock(return_value=activity_response)
-        activity_response.__aexit__ = AsyncMock()
+        activity_response.__aexit__ = AsyncMock(return_value=False)
 
         mock_session.patch = MagicMock(return_value=activity_response)
 
@@ -836,8 +845,9 @@ class TestUpdateActivityOnRemote:
         # Mock successful activity update
         activity_response = AsyncMock()
         activity_response.status = 200
+        activity_response.headers = {}
         activity_response.__aenter__ = AsyncMock(return_value=activity_response)
-        activity_response.__aexit__ = AsyncMock()
+        activity_response.__aexit__ = AsyncMock(return_value=False)
 
         mock_session.patch = MagicMock(return_value=activity_response)
 
@@ -867,6 +877,7 @@ class TestMigrateEntitiesOnRemote:
             mock_aiohttp.ClientSession.return_value.__aenter__.return_value = (
                 mock_session
             )
+            mock_aiohttp.ClientError = Exception
             mock_aiohttp.BasicAuth = MagicMock()
             mock_aiohttp.ClientTimeout = MagicMock()
 
@@ -897,12 +908,15 @@ class TestMigrateEntitiesOnRemote:
             patch_response.status = 200
 
             # Setup context managers
+            activities_response.headers = {}
             activities_response.__aenter__ = AsyncMock(return_value=activities_response)
-            activities_response.__aexit__ = AsyncMock()
+            activities_response.__aexit__ = AsyncMock(return_value=False)
+            activity_response.headers = {}
             activity_response.__aenter__ = AsyncMock(return_value=activity_response)
-            activity_response.__aexit__ = AsyncMock()
+            activity_response.__aexit__ = AsyncMock(return_value=False)
+            patch_response.headers = {}
             patch_response.__aenter__ = AsyncMock(return_value=patch_response)
-            patch_response.__aexit__ = AsyncMock()
+            patch_response.__aexit__ = AsyncMock(return_value=False)
 
             mock_session.get = MagicMock(
                 side_effect=[activities_response, activity_response]
@@ -943,14 +957,16 @@ class TestMigrateEntitiesOnRemote:
             mock_aiohttp.ClientSession.return_value.__aenter__.return_value = (
                 mock_session
             )
+            mock_aiohttp.ClientError = Exception
             mock_aiohttp.BasicAuth = MagicMock()
             mock_aiohttp.ClientTimeout = MagicMock()
 
             # Mock failed response
             response = AsyncMock()
             response.status = 500
+            response.headers = {}
             response.__aenter__ = AsyncMock(return_value=response)
-            response.__aexit__ = AsyncMock()
+            response.__aexit__ = AsyncMock(return_value=False)
 
             mock_session.get = MagicMock(return_value=response)
 
@@ -967,6 +983,7 @@ class TestMigrateEntitiesOnRemote:
             mock_aiohttp.ClientSession.return_value.__aenter__.return_value = (
                 mock_session
             )
+            mock_aiohttp.ClientError = Exception
             mock_aiohttp.BasicAuth = MagicMock()
             mock_aiohttp.ClientTimeout = MagicMock()
 
@@ -991,10 +1008,12 @@ class TestMigrateEntitiesOnRemote:
                 }
             )
 
+            activities_response.headers = {}
             activities_response.__aenter__ = AsyncMock(return_value=activities_response)
-            activities_response.__aexit__ = AsyncMock()
+            activities_response.__aexit__ = AsyncMock(return_value=False)
+            activity_response.headers = {}
             activity_response.__aenter__ = AsyncMock(return_value=activity_response)
-            activity_response.__aexit__ = AsyncMock()
+            activity_response.__aexit__ = AsyncMock(return_value=False)
 
             mock_session.get = MagicMock(
                 side_effect=[activities_response, activity_response]
@@ -1014,6 +1033,7 @@ class TestMigrateEntitiesOnRemote:
             mock_aiohttp.ClientSession.return_value.__aenter__.return_value = (
                 mock_session
             )
+            mock_aiohttp.ClientError = Exception
             mock_aiohttp.ClientError = Exception
             mock_aiohttp.BasicAuth = MagicMock()
             mock_aiohttp.ClientTimeout = MagicMock()
@@ -1040,8 +1060,9 @@ class TestMigrateEntitiesOnRemote:
             response = AsyncMock()
             response.status = 200
             response.json = AsyncMock(return_value=[])
+            response.headers = {}
             response.__aenter__ = AsyncMock(return_value=response)
-            response.__aexit__ = AsyncMock()
+            response.__aexit__ = AsyncMock(return_value=False)
 
             mock_session.get = MagicMock(return_value=response)
 
@@ -1066,6 +1087,7 @@ class TestMigrateEntitiesOnRemote:
             mock_aiohttp.ClientSession.return_value.__aenter__.return_value = (
                 mock_session
             )
+            mock_aiohttp.ClientError = Exception
             mock_aiohttp.BasicAuth = MagicMock()
             mock_aiohttp.ClientTimeout = MagicMock()
 
@@ -1097,12 +1119,15 @@ class TestMigrateEntitiesOnRemote:
             patch_response.status = 200
 
             # Setup context managers
+            activities_response.headers = {}
             activities_response.__aenter__ = AsyncMock(return_value=activities_response)
-            activities_response.__aexit__ = AsyncMock()
+            activities_response.__aexit__ = AsyncMock(return_value=False)
+            activity_response.headers = {}
             activity_response.__aenter__ = AsyncMock(return_value=activity_response)
-            activity_response.__aexit__ = AsyncMock()
+            activity_response.__aexit__ = AsyncMock(return_value=False)
+            patch_response.headers = {}
             patch_response.__aenter__ = AsyncMock(return_value=patch_response)
-            patch_response.__aexit__ = AsyncMock()
+            patch_response.__aexit__ = AsyncMock(return_value=False)
 
             mock_session.get = MagicMock(
                 side_effect=[activities_response, activity_response]
@@ -1133,6 +1158,7 @@ class TestMigrateEntitiesOnRemote:
             mock_aiohttp.ClientSession.return_value.__aenter__.return_value = (
                 mock_session
             )
+            mock_aiohttp.ClientError = Exception
             mock_aiohttp.BasicAuth = MagicMock()
             mock_aiohttp.ClientTimeout = MagicMock()
 
@@ -1145,14 +1171,16 @@ class TestMigrateEntitiesOnRemote:
                     {"entity_id": "activity.test2"},
                 ]
             )
+            activities_list.headers = {}
             activities_list.__aenter__ = AsyncMock(return_value=activities_list)
-            activities_list.__aexit__ = AsyncMock()
+            activities_list.__aexit__ = AsyncMock(return_value=False)
 
             # Mock individual activity fetch - first one fails, second succeeds
             failed_response = AsyncMock()
             failed_response.status = 404
+            failed_response.headers = {}
             failed_response.__aenter__ = AsyncMock(return_value=failed_response)
-            failed_response.__aexit__ = AsyncMock()
+            failed_response.__aexit__ = AsyncMock(return_value=False)
 
             success_response = AsyncMock()
             success_response.status = 200
@@ -1163,8 +1191,9 @@ class TestMigrateEntitiesOnRemote:
                     "options": {"included_entities": []},
                 }
             )
+            success_response.headers = {}
             success_response.__aenter__ = AsyncMock(return_value=success_response)
-            success_response.__aexit__ = AsyncMock()
+            success_response.__aexit__ = AsyncMock(return_value=False)
 
             mock_session.get = MagicMock(
                 side_effect=[activities_list, failed_response, success_response]
@@ -1174,8 +1203,9 @@ class TestMigrateEntitiesOnRemote:
                 "http://192.168.1.100", migration_data, pin="1234"
             )
 
-            # Should succeed despite one activity fetch failing
-            assert result is True
+            # Failed reads must stop before any writes.
+            assert result is False
+            mock_session.patch.assert_not_called()
 
     async def test_unexpected_exception_during_migration(self):
         """Test handling of unexpected exceptions during migration."""
@@ -1195,6 +1225,7 @@ class TestMigrateEntitiesOnRemote:
             mock_aiohttp.ClientSession.return_value.__aenter__.return_value = (
                 mock_session
             )
+            mock_aiohttp.ClientError = Exception
             mock_aiohttp.ClientError = Exception
             mock_aiohttp.BasicAuth = MagicMock()
             mock_aiohttp.ClientTimeout = MagicMock()
@@ -1226,6 +1257,7 @@ class TestMigrateEntitiesOnRemote:
             mock_aiohttp.ClientSession.return_value.__aenter__.return_value = (
                 mock_session
             )
+            mock_aiohttp.ClientError = Exception
             mock_aiohttp.BasicAuth = MagicMock()
             mock_aiohttp.ClientTimeout = MagicMock()
 
@@ -1238,8 +1270,9 @@ class TestMigrateEntitiesOnRemote:
                     {"entity_id": "activity.test"},
                 ]
             )
+            activities_list.headers = {}
             activities_list.__aenter__ = AsyncMock(return_value=activities_list)
-            activities_list.__aexit__ = AsyncMock()
+            activities_list.__aexit__ = AsyncMock(return_value=False)
 
             # Mock valid activity details
             activity_response = AsyncMock()
@@ -1251,8 +1284,9 @@ class TestMigrateEntitiesOnRemote:
                     "options": {"included_entities": []},
                 }
             )
+            activity_response.headers = {}
             activity_response.__aenter__ = AsyncMock(return_value=activity_response)
-            activity_response.__aexit__ = AsyncMock()
+            activity_response.__aexit__ = AsyncMock(return_value=False)
 
             mock_session.get = MagicMock(
                 side_effect=[activities_list, activity_response]
@@ -1277,6 +1311,7 @@ class TestVerifyMigration:
             mock_aiohttp.ClientSession.return_value.__aenter__.return_value = (
                 mock_session
             )
+            mock_aiohttp.ClientError = Exception
             mock_aiohttp.BasicAuth = MagicMock()
             mock_aiohttp.ClientTimeout = MagicMock()
 
@@ -1291,8 +1326,9 @@ class TestVerifyMigration:
                     ]
                 }
             )
+            response.headers = {}
             response.__aenter__ = AsyncMock(return_value=response)
-            response.__aexit__ = AsyncMock()
+            response.__aexit__ = AsyncMock(return_value=False)
 
             mock_session.get = MagicMock(return_value=response)
 
@@ -1311,6 +1347,7 @@ class TestVerifyMigration:
             mock_aiohttp.ClientSession.return_value.__aenter__.return_value = (
                 mock_session
             )
+            mock_aiohttp.ClientError = Exception
             mock_aiohttp.BasicAuth = MagicMock()
             mock_aiohttp.ClientTimeout = MagicMock()
 
@@ -1325,8 +1362,9 @@ class TestVerifyMigration:
                     ]
                 }
             )
+            response.headers = {}
             response.__aenter__ = AsyncMock(return_value=response)
-            response.__aexit__ = AsyncMock()
+            response.__aexit__ = AsyncMock(return_value=False)
 
             mock_session.get = MagicMock(return_value=response)
 
@@ -1350,14 +1388,16 @@ class TestVerifyMigration:
             mock_aiohttp.ClientSession.return_value.__aenter__.return_value = (
                 mock_session
             )
+            mock_aiohttp.ClientError = Exception
             mock_aiohttp.BasicAuth = MagicMock()
             mock_aiohttp.ClientTimeout = MagicMock()
 
             # Mock failed response
             response = AsyncMock()
             response.status = 500
+            response.headers = {}
             response.__aenter__ = AsyncMock(return_value=response)
-            response.__aexit__ = AsyncMock()
+            response.__aexit__ = AsyncMock(return_value=False)
 
             mock_session.get = MagicMock(return_value=response)
 
@@ -1374,6 +1414,7 @@ class TestVerifyMigration:
             mock_aiohttp.ClientSession.return_value.__aenter__.return_value = (
                 mock_session
             )
+            mock_aiohttp.ClientError = Exception
             mock_aiohttp.ClientError = Exception
             mock_aiohttp.BasicAuth = MagicMock()
             mock_aiohttp.ClientTimeout = MagicMock()
@@ -1400,8 +1441,9 @@ class TestVerifyMigration:
             response.json = AsyncMock(
                 return_value={"entities": [{"entity_id": "test.entity"}]}
             )
+            response.headers = {}
             response.__aenter__ = AsyncMock(return_value=response)
-            response.__aexit__ = AsyncMock()
+            response.__aexit__ = AsyncMock(return_value=False)
 
             mock_session.get = MagicMock(return_value=response)
 
@@ -1418,6 +1460,7 @@ class TestVerifyMigration:
             mock_aiohttp.ClientSession.return_value.__aenter__.return_value = (
                 mock_session
             )
+            mock_aiohttp.ClientError = Exception
             mock_aiohttp.ClientError = Exception
             mock_aiohttp.BasicAuth = MagicMock()
             mock_aiohttp.ClientTimeout = MagicMock()
@@ -1438,6 +1481,7 @@ def migration_http():
     session = MagicMock()
     response = AsyncMock()
     response.status = 200
+    response.headers = {}
     response.json.return_value = []
     response.__aenter__.return_value = response
     session.get.return_value = response
@@ -1469,9 +1513,7 @@ class TestMigrationPreflight:
         assert missing == ["light.bed"]
         session.get.assert_called_once()
         args, kwargs = session.get.call_args
-        assert args == (
-            "http://remote/api/entities?intg_ids=newdriver.main&page=1&limit=100",
-        )
+        assert args == ("http://remote/api/entities?page=1&limit=100",)
         if api_key:
             assert kwargs["headers"]["Authorization"] == "Bearer secret"
             assert kwargs["auth"] is None
@@ -1496,39 +1538,41 @@ class TestMigrationPreflight:
         )
 
     @pytest.mark.parametrize("status", [401, 500])
-    async def test_unavailable_validation_does_not_block_migration(
+    async def test_unavailable_validation_blocks_migration(
         self, sample_migration_data, migration_http, status
     ):
-        from ucapi_framework.migration import validate_entities_configured
+        from ucapi_framework.migration import (
+            validate_entities_configured,
+            MigrationLookupError,
+        )
 
         _, response = migration_http
         response.status = status
-        assert (
+        with pytest.raises(MigrationLookupError, match="retry"):
             await validate_entities_configured(
                 "http://remote", sample_migration_data, api_key="secret"
             )
-            == []
-        )
         response.json.assert_not_awaited()
 
     @pytest.mark.parametrize("failure", ["network", "invalid_json"])
-    async def test_validation_errors_do_not_escape(
+    async def test_validation_errors_are_retryable(
         self, sample_migration_data, migration_http, failure
     ):
         import aiohttp
-        from ucapi_framework.migration import validate_entities_configured
+        from ucapi_framework.migration import (
+            validate_entities_configured,
+            MigrationLookupError,
+        )
 
         session, response = migration_http
         if failure == "network":
             session.get.side_effect = aiohttp.ClientConnectionError("Offline")
         else:
             response.json.side_effect = ValueError("Invalid JSON")
-        assert (
+        with pytest.raises(MigrationLookupError, match="retry"):
             await validate_entities_configured(
                 "http://remote", sample_migration_data, api_key="secret"
             )
-            == []
-        )
 
     async def test_validation_requires_credentials(
         self, sample_migration_data, migration_http
@@ -1587,3 +1631,284 @@ class TestGetDriverVersion:
         with pytest.raises(ValueError, match="authentication"):
             await get_driver_version("http://remote", "driver")
         session.get.assert_not_called()
+
+
+@pytest.fixture
+def remote_migration_http():
+    """Route real framework reads/writes through an in-memory Remote boundary."""
+    from copy import deepcopy
+
+    inventory = []
+    activities = []
+    session = MagicMock()
+
+    def response(payload, status=200, headers=None):
+        result = AsyncMock()
+        result.status = status
+        result.headers = headers or {}
+        result.json.return_value = deepcopy(payload)
+        result.__aenter__.return_value = result
+        result.__aexit__.return_value = False
+        return result
+
+    def get(url, **kwargs):
+        if "/api/entities?" in url:
+            from urllib.parse import parse_qs, urlparse
+
+            page = int(parse_qs(urlparse(url).query)["page"][0])
+            return response(inventory[(page - 1) * 100 : page * 100])
+        if "/api/activities?" in url:
+            return response([{"entity_id": a["entity_id"]} for a in activities])
+        for activity in activities:
+            if url.endswith(f"/activities/{activity['entity_id']}"):
+                return response(activity)
+        raise AssertionError(f"Unexpected Remote read: {url}")
+
+    session.get.side_effect = get
+    session.patch.return_value = response({}, 200)
+    with patch("ucapi_framework.migration.aiohttp.ClientSession") as client:
+        client.return_value.__aenter__.return_value = session
+        yield session, inventory, activities, response
+
+
+class TestApplicableMigrations:
+    @pytest.mark.parametrize("already_migrated", [False, True])
+    async def test_unused_or_already_migrated_is_noop(
+        self, sample_migration_data, remote_migration_http, already_migrated
+    ):
+        from ucapi_framework.migration import prepare_migration
+
+        session, inventory, activities, _ = remote_migration_http
+        if already_migrated:
+            inventory.append({"entity_id": "newdriver.main.player.tv"})
+            activities.append(
+                {
+                    "entity_id": "activity.test",
+                    "options": {
+                        "included_entities": [{"entity_id": "newdriver.main.player.tv"}]
+                    },
+                }
+            )
+        filtered, missing = await prepare_migration(
+            "http://remote", sample_migration_data, api_key="secret"
+        )
+        assert missing == []
+        assert filtered["entity_mappings"] == []
+        session.get.reset_mock()
+        assert await migrate_entities_on_remote(
+            "http://remote", filtered, api_key="secret"
+        )
+        session.get.assert_not_called()
+        session.patch.assert_not_called()
+        assert len(sample_migration_data["entity_mappings"]) == 2
+
+    @pytest.mark.parametrize("configured", [False, True])
+    async def test_only_applicable_mapping_requires_destination(
+        self, sample_migration_data, remote_migration_http, configured
+    ):
+        from ucapi_framework.migration import prepare_migration
+
+        session, inventory, _, _ = remote_migration_http
+        inventory.append({"entity_id": "olddriver.main.media_player.tv"})
+        if configured:
+            inventory.append({"entity_id": "newdriver.main.player.tv"})
+        filtered, missing = await prepare_migration(
+            "http://remote", sample_migration_data, api_key="secret"
+        )
+        assert (
+            filtered["entity_mappings"] == sample_migration_data["entity_mappings"][:1]
+        )
+        assert missing == ([] if configured else ["player.tv"])
+        session.patch.assert_not_called()
+
+    @pytest.mark.parametrize("suffix", ["", ".main"])
+    async def test_paginated_inventory_across_drivers(
+        self, sample_migration_data, remote_migration_http, suffix
+    ):
+        from ucapi_framework.migration import prepare_migration
+
+        session, inventory, _, _ = remote_migration_http
+        sample_migration_data["previous_driver_id"] += suffix
+        sample_migration_data["new_driver_id"] += suffix
+        inventory.extend({"entity_id": f"unrelated.main.entity{i}"} for i in range(100))
+        inventory.extend(
+            [
+                {"entity_id": "olddriver.main.media_player.tv"},
+                {"entity_id": "newdriver.main.player.tv"},
+            ]
+        )
+        filtered, missing = await prepare_migration(
+            "http://remote", sample_migration_data, api_key="secret"
+        )
+        assert missing == []
+        assert len(filtered["entity_mappings"]) == 1
+        assert (
+            session.get.call_args_list[1].args[0]
+            == "http://remote/api/entities?page=2&limit=100"
+        )
+
+    @pytest.mark.parametrize(
+        "location", ["button", "ui", "media", "sequence", "included"]
+    )
+    async def test_inactive_activity_references_migrate_and_preserve_customizations(
+        self, sample_migration_data, remote_migration_http, location
+    ):
+        from copy import deepcopy
+        from ucapi_framework.migration import prepare_migration
+
+        session, inventory, activities, _ = remote_migration_http
+        old_id = "olddriver.main.media_player.tv"
+        new_id = "newdriver.main.player.tv"
+        inventory.append(
+            {"entity_id": new_id}
+        )  # The legacy entity is no longer configured.
+        options: dict[str, Any] = {
+            "included_entities": [{"entity_id": "olddriver.main.unrelated"}],
+            "button_mapping": [
+                {
+                    "button": "POWER",
+                    "short_press": {"entity_id": "other.main.tv", "cmd_id": "toggle"},
+                }
+            ],
+            "user_interface": {
+                "pages": [
+                    {
+                        "page_id": "page1",
+                        "name": "Custom page",
+                        "items": [{"text": "My label", "location": {"x": 1, "y": 2}}],
+                    }
+                ]
+            },
+            "sequences": {"on": [{"delay": 100}]},
+        }
+        if location == "button":
+            options["button_mapping"][0]["short_press"]["entity_id"] = old_id
+        elif location == "ui":
+            cast(dict[str, Any], options["user_interface"]["pages"][0]["items"][0])[
+                "command"
+            ] = {
+                "entity_id": old_id,
+                "cmd_id": "custom",
+            }
+        elif location == "media":
+            options["user_interface"]["pages"][0]["items"][0]["media_player_id"] = (
+                old_id
+            )
+        elif location == "sequence":
+            cast(list[dict[str, Any]], options["sequences"]["on"]).append(
+                {"command": {"entity_id": old_id, "cmd_id": "on"}}
+            )
+        else:
+            options["included_entities"].append({"entity_id": old_id})
+        activity = {
+            "entity_id": "activity.inactive",
+            "state": "OFF",
+            "name": "My activity",
+            "options": options,
+        }
+        activities.extend(
+            [
+                activity,
+                {
+                    "entity_id": "activity.unrelated",
+                    "options": {
+                        "included_entities": [{"entity_id": "olddriver.main.unrelated"}]
+                    },
+                },
+            ]
+        )
+        original = deepcopy(activities)
+        filtered, missing = await prepare_migration(
+            "http://remote", sample_migration_data, api_key="secret"
+        )
+        assert activities == original
+        assert missing == []
+        assert (
+            filtered["entity_mappings"] == sample_migration_data["entity_mappings"][:1]
+        )
+        assert await migrate_entities_on_remote(
+            "http://remote", filtered, api_key="secret"
+        )
+        payloads = [call.kwargs["json"] for call in session.patch.call_args_list]
+        import json
+
+        serialized = json.dumps(payloads)
+        assert old_id not in serialized
+        assert new_id in serialized
+        assert "olddriver.main.unrelated" in serialized
+        assert "My label" in serialized and "Custom page" in serialized
+        assert all(
+            "activity.inactive" in call.args[0] for call in session.patch.call_args_list
+        )
+        assert activities == original
+
+    @pytest.mark.parametrize(
+        "failure",
+        [
+            "inventory",
+            "inventory_page2",
+            "activities",
+            "activity_detail",
+            "network",
+            "json",
+        ],
+    )
+    async def test_lookup_failure_is_retryable_and_never_writes(
+        self, sample_migration_data, remote_migration_http, failure
+    ):
+        import aiohttp
+        from ucapi_framework.migration import prepare_migration, MigrationLookupError
+
+        session, inventory, activities, response = remote_migration_http
+        inventory.extend({"entity_id": f"other.main.{i}"} for i in range(100))
+        activities.append(
+            {"entity_id": "activity.test", "options": {"included_entities": []}}
+        )
+        normal_get = session.get.side_effect
+
+        def get(url, **kwargs):
+            fails = (
+                (failure == "inventory" and "/entities?" in url)
+                or (failure == "inventory_page2" and "/entities?page=2" in url)
+                or (failure == "activities" and "/activities?" in url)
+                or (failure == "activity_detail" and url.endswith("/activity.test"))
+            )
+            if fails:
+                return response({}, 503)
+            if failure == "network":
+                raise aiohttp.ClientConnectionError("Offline")
+            if failure == "json":
+                result = response([])
+                result.json.side_effect = ValueError("Invalid JSON")
+                return result
+            return normal_get(url, **kwargs)
+
+        session.get.side_effect = get
+        with pytest.raises(MigrationLookupError, match="retry"):
+            await prepare_migration(
+                "http://remote", sample_migration_data, api_key="secret"
+            )
+        session.patch.assert_not_called()
+
+    async def test_remote_page_size_is_respected(
+        self, sample_migration_data, remote_migration_http
+    ):
+        from ucapi_framework.migration import prepare_migration
+
+        session, _, _, response = remote_migration_http
+        session.get.side_effect = [
+            response(
+                [{"entity_id": "olddriver.main.media_player.tv"}],
+                headers={"Pagination-Count": "2", "Pagination-Limit": "1"},
+            ),
+            response(
+                [{"entity_id": "newdriver.main.player.tv"}],
+                headers={"Pagination-Count": "2", "Pagination-Limit": "1"},
+            ),
+            response([]),
+        ]
+        filtered, missing = await prepare_migration(
+            "http://remote", sample_migration_data, api_key="secret"
+        )
+        assert len(filtered["entity_mappings"]) == 1
+        assert missing == []

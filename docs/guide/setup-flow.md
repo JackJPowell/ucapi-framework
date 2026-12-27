@@ -755,8 +755,17 @@ The `MigrationData` dictionary has three fields:
   3. If your driver has `driver_id` set (via `BaseIntegrationDriver.__init__()`), automatically fetch the current version from the Remote
   4. If driver doesn't have `driver_id` set, prompt the user to enter the current version manually
   5. Call `get_migration_data()` to get entity mappings
-  6. Automatically call `migrate_entities_on_remote()` to perform the migration
-  7. Display success/failure results
+  6. Fetch the complete, paginated configured-entity inventory and all activities from the Remote, including inactive activities
+  7. Keep only mappings whose legacy ID is configured or referenced in an activity, then validate those destinations
+  8. Call `migrate_entities_on_remote()` with the filtered mappings and display the result
+
+`get_migration_data()` can continue returning candidate renames for every saved device.
+The shared framework determines which mappings apply from authoritative Remote data;
+local integration subscriptions are not used. If none apply, migration succeeds without
+requiring destination entities or writing configuration. Missing destinations are reported
+with their old/new pair and instructions to configure the destination before retrying.
+If inventory or activity retrieval fails, migration stops before any activity writes and
+asks the user to retry.
 
 **Automatic Version Fetching:**
 
@@ -868,10 +877,16 @@ async def get_migration_data(
 For advanced use cases, you can programmatically trigger migration on the Remote:
 
 ```python
-from ucapi_framework.migration import migrate_entities_on_remote
+from ucapi_framework.migration import migrate_entities_on_remote, prepare_migration
 
 # In your integration code
 migration_data = await setup_flow.get_migration_data("1.0.0", "2.0.0")
+migration_data, missing = await prepare_migration(
+    "http://192.168.1.100", migration_data, pin="1234"
+)
+if missing:
+    raise ValueError(f"Configure destination entities before retrying: {missing}")
+# MigrationLookupError from prepare_migration means the Remote lookup must be retried.
 
 success = await migrate_entities_on_remote(
     remote_url="http://192.168.1.100",
@@ -888,9 +903,9 @@ else:
 This function:
 
 1. Fetches all activities from the Remote
-2. Filters activities using entities from the old integration
+2. Identifies activities containing exact legacy references from the supplied mappings
 3. Replaces entity IDs in all locations (included_entities, button_mapping, UI pages, sequences)
-4. Updates each activity via the Remote API
+4. Updates only activities with replacements via the Remote API, preserving other references and customizations
 
 ### Testing Migration
 

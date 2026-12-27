@@ -8,6 +8,7 @@ Provides helper methods for performing entity migrations on the Remote.
 """
 
 import logging
+from copy import deepcopy
 from typing import Any, TypedDict
 import aiohttp
 
@@ -49,6 +50,167 @@ class MigrationData(TypedDict):
     """List of entity ID mappings to apply during migration (without integration_id prefix)."""
 
 
+class MigrationLookupError(RuntimeError):
+    """Remote migration prerequisites could not be read; retry the migration."""
+
+
+def _integration_id(driver_id: str) -> str:
+    return driver_id if driver_id.endswith(".main") else f"{driver_id}.main"
+
+
+async def _fetch_collection(
+    session: aiohttp.ClientSession,
+    url: str,
+    headers: dict[str, str],
+    auth: aiohttp.BasicAuth | None,
+) -> list[dict[str, Any]]:
+    """Read every page of a Remote collection, failing closed on incomplete data."""
+    items = []
+    page = 1
+    while True:
+        async with session.get(
+            f"{url}?page={page}&limit=100",
+            headers=headers,
+            auth=auth,
+            timeout=aiohttp.ClientTimeout(total=30),
+        ) as response:
+            if response.status != 200:
+                raise MigrationLookupError(
+                    f"Cannot read {url}: HTTP {response.status}. Please retry migration."
+                )
+            batch = await response.json()
+            if not isinstance(batch, list):
+                raise MigrationLookupError(
+                    f"Invalid response from {url}. Please retry migration."
+                )
+            items.extend(batch)
+            # Respect a Remote-imposed page size when pagination headers exist.
+            count = response.headers.get("Pagination-Count")
+            limit = response.headers.get("Pagination-Limit")
+            total = int(count) if isinstance(count, str) else None
+            page_size = int(limit) if isinstance(limit, str) else 100
+            if total is not None:
+                if len(items) >= total:
+                    return items
+                if not batch:
+                    raise MigrationLookupError(
+                        f"Incomplete response from {url}. Please retry migration."
+                    )
+            elif len(batch) < page_size:
+                return items
+            page += 1
+
+
+async def _fetch_activities(
+    session: aiohttp.ClientSession,
+    remote_url: str,
+    headers: dict[str, str],
+    auth: aiohttp.BasicAuth | None,
+) -> list[dict[str, Any]]:
+    # Do not filter by activity state: inactive activities also hold references.
+    summaries = await _fetch_collection(
+        session, f"{remote_url}/api/activities", headers, auth
+    )
+    activities = []
+    for summary in summaries:
+        entity_id = summary.get("entity_id")
+        if not entity_id:
+            continue
+        async with session.get(
+            f"{remote_url}/api/activities/{entity_id}",
+            headers=headers,
+            auth=auth,
+            timeout=aiohttp.ClientTimeout(total=30),
+        ) as response:
+            if response.status != 200:
+                raise MigrationLookupError(
+                    f"Cannot read activity {entity_id}: HTTP {response.status}. "
+                    "Please retry migration."
+                )
+            activity = await response.json()
+            if not isinstance(activity, dict) or not isinstance(
+                activity.get("options"), dict
+            ):
+                raise MigrationLookupError(
+                    f"Incomplete activity {entity_id}. Please retry migration."
+                )
+            activities.append(activity)
+    return activities
+
+
+async def _configured_entity_ids(
+    session: aiohttp.ClientSession,
+    remote_url: str,
+    headers: dict[str, str],
+    auth: aiohttp.BasicAuth | None,
+) -> set[str]:
+    entities = await _fetch_collection(
+        session, f"{remote_url}/api/entities", headers, auth
+    )
+    return {
+        entity["entity_id"]
+        for entity in entities
+        if isinstance(entity, dict) and isinstance(entity.get("entity_id"), str)
+    }
+
+
+def _missing_destinations(
+    migration_data: MigrationData, configured_ids: set[str]
+) -> list[str]:
+    integration_id = _integration_id(migration_data["new_driver_id"])
+    return [
+        mapping["new_entity_id"]
+        for mapping in migration_data["entity_mappings"]
+        if f"{integration_id}.{mapping['new_entity_id']}" not in configured_ids
+    ]
+
+
+async def prepare_migration(
+    remote_url: str,
+    migration_data: MigrationData,
+    pin: str | None = None,
+    api_key: str | None = None,
+) -> tuple[MigrationData, list[str]]:
+    """Filter candidate renames using Remote inventory and all activity references.
+
+    Returns a new migration-data object and missing destinations for applicable
+    mappings only. Lookup failures raise MigrationLookupError; no writes occur.
+    The integration's get_migration_data() contract remains unchanged.
+    """
+    if not pin and not api_key:
+        raise ValueError("Either pin or api_key must be provided for authentication")
+    filtered: MigrationData = {**migration_data, "entity_mappings": []}
+    if not migration_data["entity_mappings"]:
+        return filtered, []
+    headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
+    auth = None if api_key else aiohttp.BasicAuth("web-configurator", pin or "")
+    try:
+        async with aiohttp.ClientSession() as session:
+            configured_ids = await _configured_entity_ids(
+                session, remote_url, headers, auth
+            )
+            activities = await _fetch_activities(session, remote_url, headers, auth)
+        old_id = _integration_id(migration_data["previous_driver_id"])
+        new_id = _integration_id(migration_data["new_driver_id"])
+        for mapping in migration_data["entity_mappings"]:
+            # Use the same reference traversal as execution, on a private copy.
+            # This also detects dangling references outside included_entities.
+            if f"{old_id}.{mapping['previous_entity_id']}" in configured_ids or any(
+                _replace_entities_in_activity(
+                    deepcopy(activity), [mapping], old_id, new_id
+                )
+                for activity in activities
+            ):
+                filtered["entity_mappings"].append(mapping.copy())
+        return filtered, _missing_destinations(filtered, configured_ids)
+    except MigrationLookupError:
+        raise
+    except Exception as err:
+        raise MigrationLookupError(
+            "Could not read Remote inventory or activities. Please retry migration."
+        ) from err
+
+
 async def migrate_entities_on_remote(
     remote_url: str,
     migration_data: MigrationData,
@@ -57,6 +219,9 @@ async def migrate_entities_on_remote(
 ) -> bool:
     """
     Perform entity migration on the Remote by updating activity configurations.
+
+    Use prepare_migration() first to filter candidate mappings and validate their
+    destinations. BaseSetupFlow performs that preflight automatically.
 
     This method performs a comprehensive migration by:
     1. Fetching all activities from the Remote
@@ -167,69 +332,17 @@ async def migrate_entities_on_remote(
 
     try:
         async with aiohttp.ClientSession() as session:
-            # Step 1: Get all activities
-            activities_url = f"{remote_url}/api/activities"
-            async with session.get(
-                activities_url,
-                headers=headers,
-                auth=auth,
-                timeout=aiohttp.ClientTimeout(total=30),
-            ) as response:
-                if response.status != 200:
-                    _LOG.error("Failed to fetch activities: HTTP %d", response.status)
-                    return False
-
-                activities_list = await response.json()
-                _LOG.info("Found %d activities to check", len(activities_list))
-
-            # Step 2: Fetch full activity details and filter by driver
-            activities_to_migrate: list[dict[str, Any]] = []
-            for activity_summary in activities_list:
-                entity_id = activity_summary.get("entity_id")
-                if not entity_id:
-                    continue
-
-                # Get full activity details
-                activity_url = f"{remote_url}/api/activities/{entity_id}"
-                async with session.get(
-                    activity_url,
-                    headers=headers,
-                    auth=auth,
-                    timeout=aiohttp.ClientTimeout(total=30),
-                ) as response:
-                    if response.status != 200:
-                        _LOG.warning(
-                            "Failed to fetch activity %s: HTTP %d",
-                            entity_id,
-                            response.status,
-                        )
-                        continue
-
-                    activity = await response.json()
-
-                    # Check if this activity uses entities from the old integration
-                    if _activity_uses_driver(activity, previous_integration_id):
-                        activities_to_migrate.append(activity)
-                        _LOG.debug(
-                            "Activity %s uses integration %s, will migrate",
-                            entity_id,
-                            previous_integration_id,
-                        )
-
-            _LOG.info("Found %d activities to migrate", len(activities_to_migrate))
-
-            # Step 3: Replace entity IDs in each activity
+            # Read every activity before any writes. A failed lookup must stop migration.
+            activities = await _fetch_activities(session, remote_url, headers, auth)
+            activities_to_migrate = []
             total_replacements = 0
-            for activity in activities_to_migrate:
+            for activity in activities:
                 replacements = _replace_entities_in_activity(
                     activity, mappings, previous_integration_id, new_integration_id
                 )
-                total_replacements += replacements
-                _LOG.info(
-                    "Replaced %d entity references in activity %s",
-                    replacements,
-                    activity.get("entity_id"),
-                )
+                if replacements:
+                    activities_to_migrate.append(activity)
+                    total_replacements += replacements
 
             # Step 4: Update each activity on the Remote
             success_count = 0
@@ -764,7 +877,10 @@ async def validate_entities_configured(
     api_key: str | None = None,
 ) -> list[str]:
     """
-    Validate that all entities to be migrated are configured on the Remote.
+    Validate the destinations of all supplied mappings against Remote inventory.
+
+    Use prepare_migration() to filter candidates and validate only applicable
+    mappings, as BaseSetupFlow does automatically.
 
     This checks if the new entities (that will be the result of migration) actually
     exist on the Remote before attempting to migrate. Only entities that are configured
@@ -780,6 +896,7 @@ async def validate_entities_configured(
     :return: List of entity IDs (without integration_id prefix) that are NOT configured.
              Empty list means all entities are configured and migration can proceed.
     :raises ValueError: If neither pin nor api_key is provided
+    :raises MigrationLookupError: If the complete inventory cannot be retrieved
 
     Example:
         missing = await validate_entities_configured(
@@ -797,68 +914,17 @@ async def validate_entities_configured(
     if not pin and not api_key:
         raise ValueError("Either pin or api_key must be provided for authentication")
 
-    new_driver_id = migration_data.get("new_driver_id", "")
-    new_integration_id = (
-        new_driver_id if new_driver_id.endswith(".main") else f"{new_driver_id}.main"
-    )
-
-    _LOG.debug("Validating configured entities for integration: %s", new_integration_id)
-
+    headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
+    auth = None if api_key else aiohttp.BasicAuth("web-configurator", pin or "")
     try:
-        # Build authentication headers
-        headers = {}
-        if api_key:
-            headers["Authorization"] = f"Bearer {api_key}"
-
-        auth = None
-        if pin and not api_key:
-            auth = aiohttp.BasicAuth("web-configurator", pin)
-
         async with aiohttp.ClientSession() as session:
-            entities_url = f"{remote_url}/api/entities?intg_ids={new_integration_id}&page=1&limit=100"
-            async with session.get(entities_url, headers=headers, auth=auth) as resp:
-                if resp.status != 200:
-                    _LOG.warning(
-                        "Failed to fetch entities from Remote: HTTP %d", resp.status
-                    )
-                    # Return empty list - can't validate, so don't block migration
-                    return []
-
-                result = await resp.json()
-
-                # API returns a list of entity objects
-                configured_entities = [
-                    entity.get("entity_id", "")
-                    for entity in result
-                    if isinstance(entity, dict)
-                ]
-                _LOG.info(
-                    "Found %d configured entities on Remote", len(configured_entities)
-                )
-
-        # Check if all entities to be migrated are configured
-        missing_entities = []
-        for mapping in migration_data.get("entity_mappings", []):
-            new_entity_id = mapping.get("new_entity_id", "")
-            full_entity_id = f"{new_integration_id}.{new_entity_id}"
-
-            if full_entity_id not in configured_entities:
-                missing_entities.append(new_entity_id)
-                _LOG.warning("Entity not configured: %s", full_entity_id)
-
-        if missing_entities:
-            _LOG.error(
-                "Migration validation failed: %d entities are not configured on the Remote",
-                len(missing_entities),
+            configured_ids = await _configured_entity_ids(
+                session, remote_url, headers, auth
             )
-
-        return missing_entities
-
-    except aiohttp.ClientError as err:
-        _LOG.warning("Network error validating entities: %s", err)
-        # Return empty list - can't validate, so don't block migration
-        return []
-    except Exception as err:  # pylint: disable=broad-except
-        _LOG.warning("Unexpected error validating entities: %s", err)
-        # Return empty list - can't validate, so don't block migration
-        return []
+        return _missing_destinations(migration_data, configured_ids)
+    except MigrationLookupError:
+        raise
+    except Exception as err:
+        raise MigrationLookupError(
+            "Could not read Remote inventory. Please retry migration."
+        ) from err

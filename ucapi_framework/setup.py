@@ -43,7 +43,8 @@ from .migration import (
     MigrationData,
     migrate_entities_on_remote,
     get_driver_version,
-    validate_entities_configured,
+    prepare_migration,
+    MigrationLookupError,
 )
 
 _LOG = logging.getLogger(__name__)
@@ -2260,12 +2261,22 @@ class BaseSetupFlow(ABC, Generic[ConfigT]):
                 migration_data.get("new_driver_id"),
             )
 
-            # Validate that all entities to be migrated are configured on the Remote
-            missing_entities = await validate_entities_configured(
+            # Filter candidates before validating destinations against Remote inventory.
+            migration_data, missing_entities = await prepare_migration(
                 remote_url, migration_data, pin or None, api_key or None
             )
 
             if missing_entities:
+                previous_driver = migration_data["previous_driver_id"]
+                new_driver = migration_data["new_driver_id"]
+                previous_integration = (
+                    previous_driver
+                    if previous_driver.endswith(".main")
+                    else f"{previous_driver}.main"
+                )
+                new_integration = (
+                    new_driver if new_driver.endswith(".main") else f"{new_driver}.main"
+                )
                 _LOG.error(
                     "Migration cannot proceed: %d entities are not configured on the Remote",
                     len(missing_entities),
@@ -2280,13 +2291,16 @@ class BaseSetupFlow(ABC, Generic[ConfigT]):
                             "field": {
                                 "label": {
                                     "value": {
-                                        "en": f"Migration cannot proceed because {len(missing_entities)} entity(ies) "
-                                        f"are not configured on the Remote. Please ensure all devices are set up "
-                                        f"before attempting migration. Missing: {', '.join(missing_entities[:5])}"
-                                        + (
-                                            f" and {len(missing_entities) - 5} more..."
-                                            if len(missing_entities) > 5
-                                            else ""
+                                        "en": "Configure the destination entities on the Remote, then retry migration. "
+                                        "Missing replacements: "
+                                        + "; ".join(
+                                            f"{previous_integration}.{mapping['previous_entity_id']} -> "
+                                            f"{new_integration}.{mapping['new_entity_id']}"
+                                            for mapping in migration_data[
+                                                "entity_mappings"
+                                            ]
+                                            if mapping["new_entity_id"]
+                                            in missing_entities
                                         )
                                     }
                                 }
@@ -2355,6 +2369,33 @@ class BaseSetupFlow(ABC, Generic[ConfigT]):
                 _LOG.info("Migration complete (user flow) - setup complete")
                 return SetupComplete()
 
+        except MigrationLookupError as err:
+            _LOG.error("Migration lookup failed: %s", err)
+            self._setup_step = SetupSteps.MIGRATION
+            return RequestUserInput(
+                {"en": "Retry Migration"},
+                [
+                    {
+                        "id": "error",
+                        "label": {"en": "Remote Lookup Failed"},
+                        "field": {"label": {"value": {"en": str(err)}}},
+                    },
+                    *[
+                        {
+                            "id": field_id,
+                            "label": {"en": label},
+                            "field": {"text": {"value": value}},
+                        }
+                        for field_id, label, value in (
+                            ("previous_version", "Previous Version", previous_version),
+                            ("current_version", "Current Version", current_version),
+                            ("remote_url", "Remote URL", remote_url),
+                            ("pin", "Remote PIN", pin),
+                            ("api_key", "API Key", api_key),
+                        )
+                    ],
+                ],
+            )
         except Exception as err:  # pylint: disable=broad-except
             _LOG.error("Migration error: %s", err)
             return SetupError(error_type=IntegrationSetupError.OTHER)
