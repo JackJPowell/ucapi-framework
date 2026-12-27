@@ -63,6 +63,8 @@ from .discovery import (
 from .migration import (
     EntityMigrationMapping,
     MigrationData,
+    MigrationLookupError,
+    prepare_migration,
     migrate_entities_on_remote,
     verify_migration,
 )
@@ -138,6 +140,8 @@ __all__ = [
     "SSDPDiscovery",
     "EntityMigrationMapping",
     "MigrationData",
+    "MigrationLookupError",
+    "prepare_migration",
     "migrate_entities_on_remote",
     "verify_migration",
     "find_orphaned_entities",

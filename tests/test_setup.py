@@ -2050,12 +2050,19 @@ class TestMigrationMethods:
 
         setup_flow = FlowWithMigration(config_manager)
 
-        # Mock migrate_entities_on_remote to return True (success)
-        with patch(
-            "ucapi_framework.setup.migrate_entities_on_remote",
-            new_callable=AsyncMock,
-            return_value=True,
-        ) as mock_migrate:
+        # Preflight behavior is tested separately below.
+        with (
+            patch(
+                "ucapi_framework.setup.prepare_migration",
+                new_callable=AsyncMock,
+                side_effect=lambda url, data, *args: (data, []),
+            ),
+            patch(
+                "ucapi_framework.setup.migrate_entities_on_remote",
+                new_callable=AsyncMock,
+                return_value=True,
+            ) as mock_migrate,
+        ):
             # Simulate migration request with all required fields
             # Set automated=true to get migration data response
             msg = UserDataResponse(
@@ -2155,8 +2162,13 @@ class TestMigrationMethods:
 
         setup_flow = FlowWithMigration(config_manager, driver=mock_driver)
 
-        # Mock both get_driver_version and migrate_entities_on_remote
+        # Mock Remote lookups and execution.
         with (
+            patch(
+                "ucapi_framework.setup.prepare_migration",
+                new_callable=AsyncMock,
+                side_effect=lambda url, data, *args: (data, []),
+            ),
             patch(
                 "ucapi_framework.setup.get_driver_version",
                 new_callable=AsyncMock,
@@ -2452,9 +2464,21 @@ class TestMigrationSetupPreflight:
         flow = ConcreteSetupFlow(config_manager)
         with (
             patch(
-                "ucapi_framework.setup.validate_entities_configured",
+                "ucapi_framework.setup.prepare_migration",
                 new_callable=AsyncMock,
-                return_value=["light.missing"],
+                return_value=(
+                    {
+                        "previous_driver_id": "old",
+                        "new_driver_id": "new",
+                        "entity_mappings": [
+                            {
+                                "previous_entity_id": "light.old",
+                                "new_entity_id": "light.missing",
+                            }
+                        ],
+                    },
+                    ["light.missing"],
+                ),
             ) as validate,
             patch(
                 "ucapi_framework.setup.migrate_entities_on_remote",
@@ -2473,7 +2497,9 @@ class TestMigrationSetupPreflight:
             )
         assert isinstance(result, RequestUserInput)
         assert flow._setup_step == SetupSteps.ERROR
-        assert "light.missing" in json.dumps(result.settings)
+        guidance = json.dumps(result.settings)
+        assert "old.main.light.old -> new.main.light.missing" in guidance
+        assert "Configure" in guidance and "retry" in guidance
         assert validate.await_args is not None
         assert validate.await_args.args[0] == "http://remote"
         migrate.assert_not_awaited()
@@ -2519,9 +2545,9 @@ class TestMigrationSetupPreflight:
         flow = ConcreteSetupFlow(config_manager)
         with (
             patch(
-                "ucapi_framework.setup.validate_entities_configured",
+                "ucapi_framework.setup.prepare_migration",
                 new_callable=AsyncMock,
-                return_value=[],
+                side_effect=lambda url, data, *args: (data, []),
             ),
             patch(
                 "ucapi_framework.setup.migrate_entities_on_remote",
@@ -2611,3 +2637,82 @@ async def test_final_identifier_is_rechecked_when_additional_handler_replaces_co
     assert isinstance(result, SetupError)
     assert config_manager.get("existing") == existing
     assert len(config_manager.snapshot()) == 1
+
+
+class TestApplicableMigrationSetup:
+    async def test_passes_only_filtered_mappings_to_execution(self, config_manager):
+        from unittest.mock import AsyncMock, patch
+
+        flow = ConcreteSetupFlow(config_manager)
+        candidate = {
+            "previous_driver_id": "old",
+            "new_driver_id": "new",
+            "entity_mappings": [
+                {"previous_entity_id": "used", "new_entity_id": "replacement"},
+                {"previous_entity_id": "unused", "new_entity_id": "missing"},
+            ],
+        }
+        filtered = {**candidate, "entity_mappings": candidate["entity_mappings"][:1]}
+        flow.get_migration_data = AsyncMock(return_value=candidate)
+        with (
+            patch(
+                "ucapi_framework.setup.prepare_migration",
+                new_callable=AsyncMock,
+                return_value=(filtered, []),
+            ) as prepare,
+            patch(
+                "ucapi_framework.setup.migrate_entities_on_remote",
+                new_callable=AsyncMock,
+                return_value=True,
+            ) as execute,
+        ):
+            result = await flow._handle_migration_response(
+                UserDataResponse(
+                    input_values={
+                        "previous_version": "1",
+                        "current_version": "2",
+                        "remote_url": "http://remote",
+                        "api_key": "secret",
+                    }
+                )
+            )
+        assert isinstance(result, SetupComplete)
+        prepare.assert_awaited_once_with("http://remote", candidate, None, "secret")
+        assert execute.await_args is not None
+        assert execute.await_args.kwargs["migration_data"] == filtered
+
+    async def test_lookup_error_requests_retry_without_execution(self, config_manager):
+        from unittest.mock import AsyncMock, patch
+        from ucapi_framework.migration import MigrationLookupError
+
+        flow = ConcreteSetupFlow(config_manager)
+        with (
+            patch(
+                "ucapi_framework.setup.prepare_migration",
+                new_callable=AsyncMock,
+                side_effect=MigrationLookupError(
+                    "Remote unavailable. Please retry migration."
+                ),
+            ),
+            patch(
+                "ucapi_framework.setup.migrate_entities_on_remote",
+                new_callable=AsyncMock,
+            ) as execute,
+        ):
+            result = await flow._handle_migration_response(
+                UserDataResponse(
+                    input_values={
+                        "previous_version": "1",
+                        "current_version": "2",
+                        "remote_url": "http://remote",
+                        "api_key": "secret",
+                    }
+                )
+            )
+        assert isinstance(result, RequestUserInput)
+        assert "retry migration" in json.dumps(result.settings)
+        assert flow._setup_step == SetupSteps.MIGRATION
+        fields = {field["id"]: field for field in result.settings}
+        assert fields["previous_version"]["field"]["text"]["value"] == "1"
+        assert fields["remote_url"]["field"]["text"]["value"] == "http://remote"
+        execute.assert_not_awaited()
